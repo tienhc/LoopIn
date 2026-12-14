@@ -1,0 +1,26 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Database commands for the trusted local MeetLite window.",
+  "windows": [
+    "main"
+  ],
+  "local": true,
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-list-meetings",
+    "allow-get-meeting",
+    "allow-create-meeting",
+    "allow-update-meeting",
+    "allow-delete-meeting",
+    "allow-search-meetings",
+    "allow-save-transcript-segments",
+    "allow-upsert-bookmark",
+    "allow-delete-bookmark",
+    "allow-upsert-action-item",
+    "allow-delete-action-item",
+    "allow-get-settings",
+    "allow-set-setting"
+  ]
+}
