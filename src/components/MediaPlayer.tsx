@@ -54,6 +54,7 @@ export function MediaPlayer({ meeting }: { meeting: Meeting }) {
   }, [card.id]);
 
   useEffect(() => {
+    if (!media?.playbackPath) return;
     const timer = setInterval(() => {
       const element = playback.current;
       const surface = canvas.current;
@@ -77,7 +78,7 @@ export function MediaPlayer({ meeting }: { meeting: Meeting }) {
       });
     }, 60);
     return () => clearInterval(timer);
-  }, [duration]);
+  }, [duration, media?.playbackPath]);
 
   function beginMeter() {
     const element = playback.current;

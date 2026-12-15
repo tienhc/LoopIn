@@ -68,6 +68,50 @@ fn migrations_are_idempotent_on_reopen() {
 }
 
 #[test]
+fn search_treats_percent_underscore_and_backslash_as_literals() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = Database::open(directory.path().to_path_buf()).unwrap();
+    database.run_blocking(|db, root| {
+        create(db, root, "Ordinary meeting");
+        let literal = create(db, root, r"Progress 50% / folder_name / A\B");
+        for query in ["%", "_", r"\"] {
+            let page = Database::search_meetings(db, root, SearchInput {
+                query: query.into(), limit: 10, cursor: None,
+            })?;
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].meeting.id, literal.id);
+        }
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn editing_during_sync_preserves_the_delete_guard_and_restart_clears_the_status() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let database = Database::open(path.to_path_buf()).unwrap();
+    let created = database.run_blocking(|db, root| {
+        let created = create(db, root, "Sync with edits");
+        db.execute("UPDATE meetings SET sync_status='syncing' WHERE id=?1", [&created.id])?;
+        let updated = Database::update_meeting(db, root, UpdateMeetingInput {
+            meeting_id: created.id.clone(),
+            change: MeetingChange::NotesMarkdown { value: "Committed during upload".into() },
+        })?;
+        assert!(matches!(updated.card.sync_status, SyncStatus::Syncing));
+        let guard = Database::delete_meeting(db, root, MeetingRef { meeting_id: created.id.clone() });
+        assert_eq!(json!(guard.unwrap_err())["messageKey"], "busy");
+        Ok(created)
+    }).unwrap();
+    drop(database);
+    let reopened = Database::open(path.to_path_buf()).unwrap();
+    let meeting = reopened.run_blocking(|db, root| {
+        Database::get_meeting(db, root, MeetingRef { meeting_id: created.id })
+    }).unwrap();
+    assert!(matches!(meeting.card.sync_status, SyncStatus::SyncError));
+    assert_eq!(meeting.notes_markdown, "Committed during upload");
+}
+
+#[test]
 fn unicode_search_finds_vietnamese_and_japanese_in_mixed_meetings() {
     let fixture = tempfile::tempdir().unwrap();
     let database = Database::open(fixture.path().to_path_buf()).unwrap();

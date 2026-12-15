@@ -215,12 +215,12 @@ impl<'a> Drive<'a> {
             .get_valid_access_token(self.window, &self.client, Some(&token))
             .await?;
         let response = build(&self.client)
-            .bearer_auth(fresh)
+            .bearer_auth(&fresh)
             .send()
             .await
             .map_err(cloud::network)?;
         if response.status() == StatusCode::UNAUTHORIZED {
-            self.auth.reject_access_token(self.window).await?;
+            self.auth.reject_access_token(self.window, &fresh).await?;
             return Err(ErrorKey::ReauthRequired.into());
         }
         Ok(response)
@@ -867,6 +867,10 @@ pub async fn drive_sync_meeting(
     let (status, synced_at, failure) = db.run(move |db, _| {
         let current: Option<i64> = db.query_row("SELECT updated_at FROM meetings WHERE id=?1", [&work_key], |row| row.get(0)).optional()?;
         if current != Some(updated as i64) {
+            db.execute(
+                "UPDATE meetings SET sync_status='local_only' WHERE id=?1 AND sync_status='syncing'",
+                [&work_key],
+            )?;
             return Ok((SyncStatus::LocalOnly, 0, Some(ErrorKey::Conflict.into())));
         }
         match result {

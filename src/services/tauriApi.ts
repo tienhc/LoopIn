@@ -13,6 +13,7 @@ import type {
 
 type Commands = {
   google_login: [{ uiLang: UiLanguage }, AuthState];
+  google_cancel_login: [undefined, null];
   google_logout: [undefined, AuthState];
   google_get_auth_state: [undefined, AuthState];
   drive_sync_meeting: [MeetingRef, DriveSyncResult];
@@ -86,6 +87,7 @@ async function call<K extends keyof Commands>(command: K, input: Commands[K][0])
 
 export const tauriApi = {
   googleLogin: (uiLang: UiLanguage) => call("google_login", { uiLang }),
+  googleCancelLogin: () => call("google_cancel_login", undefined),
   googleLogout: () => call("google_logout", undefined),
   googleAuthState: () => call("google_get_auth_state", undefined),
   driveSync: (input: MeetingRef) => call("drive_sync_meeting", input),

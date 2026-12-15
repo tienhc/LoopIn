@@ -29,7 +29,7 @@ export function useComposition<T extends TextControl>(onEnd?: (value: string) =>
   };
 }
 
-export function useDraft<T>(initialValue: T, save: (value: T) => Promise<void>) {
+export function useDraft<T>(initialValue: T, save: (value: T) => Promise<void>, debounceMs = 500) {
   const [value, setValue] = useState(initialValue);
   const [error, setError] = useState<IpcError | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -41,6 +41,7 @@ export function useDraft<T>(initialValue: T, save: (value: T) => Promise<void>) 
   const composing = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const chain = useRef(Promise.resolve());
+  const saving = useRef(false);
   saveRef.current = save;
 
   const flush = useCallback(async () => {
@@ -66,6 +67,20 @@ export function useDraft<T>(initialValue: T, save: (value: T) => Promise<void>) 
     return Object.is(current.current, saved.current);
   }, []);
 
+  const flushLatest = useCallback(async () => {
+    if (saving.current || composing.current) return;
+    saving.current = true;
+    try {
+      while (!composing.current && !Object.is(current.current, saved.current)) {
+        const attempted = current.current;
+        const committed = await flush();
+        if (!committed && Object.is(attempted, current.current)) break;
+      }
+    } finally {
+      saving.current = false;
+    }
+  }, [flush]);
+
   useEffect(() => {
     mounted.current = true;
     pendingFlushes.add(flush);
@@ -81,14 +96,16 @@ export function useDraft<T>(initialValue: T, save: (value: T) => Promise<void>) 
     setValue(next);
     setDirty(!Object.is(next, saved.current));
     clearTimeout(timer.current);
-    if (!composing.current) timer.current = setTimeout(() => void flush(), 500);
+    if (composing.current) return;
+    if (debounceMs === 0) void flushLatest();
+    else timer.current = setTimeout(() => void flush(), debounceMs);
   }
 
   return { value, change, flush, dirty, error, composing };
 }
 
-export function useTextDraft<T extends TextControl>(initial: string, save: (value: string) => Promise<void>) {
-  const draft = useDraft(initial, save);
+export function useTextDraft<T extends TextControl>(initial: string, save: (value: string) => Promise<void>, debounceMs?: number) {
+  const draft = useDraft(initial, save, debounceMs);
   const ime = useComposition<T>((value) => {
     draft.composing.current = false;
     draft.change(value);
@@ -99,7 +116,10 @@ export function useTextDraft<T extends TextControl>(initial: string, save: (valu
     ...draft, ime,
     bindings: {
       value: draft.value,
-      onChange: (event: React.ChangeEvent<T>) => draft.change(event.currentTarget.value),
+      onChange: (event: React.ChangeEvent<T>) => {
+        if ((event.nativeEvent as InputEvent).isComposing) draft.composing.current = true;
+        draft.change(event.currentTarget.value);
+      },
       onCompositionStart: () => {
         draft.composing.current = true;
         ime.onCompositionStart();

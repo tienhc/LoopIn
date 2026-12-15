@@ -196,7 +196,7 @@ class RecorderService {
         }
       } else {
         const session = await (pause ? tauriApi.pauseWasapi({ sessionId }) : tauriApi.resumeWasapi({ sessionId }));
-        if (get().status === "saving") return;
+        if (get().sessionId !== sessionId || get().status === "saving") return;
         if (pause) this.onPause(session.activeMs);
         else {
           set({ status: "recording", elapsedMs: session.activeMs });
@@ -204,9 +204,9 @@ class RecorderService {
         }
       }
     } catch (error) {
-      set({ error: normalizeIpcError(error) });
+      if (get().sessionId === sessionId && get().status !== "saving") set({ error: normalizeIpcError(error) });
     } finally {
-      set({ pendingTransport: false });
+      if (get().sessionId === sessionId) set({ pendingTransport: false });
     }
   }
 
@@ -235,7 +235,8 @@ class RecorderService {
     } finally {
       await this.speechWrites;
       this.screen = undefined;
-      set({ status: "idle", sessionId: null, source: null, systemHint: false, micLevel: 0, systemLevel: 0 });
+      set({ status: "idle", sessionId: null, source: null, systemHint: false, pendingTransport: false,
+        micLevel: 0, systemLevel: 0 });
     }
   }
 

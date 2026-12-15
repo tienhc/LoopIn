@@ -69,6 +69,28 @@ async function selectDisplay(): Promise<Display> {
   }
 }
 
+async function selectMicrophone() {
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const request = navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false,
+  }).then((stream) => {
+    if (!expired) return stream;
+    stopTracks(stream);
+    return undefined;
+  });
+  try {
+    return await Promise.race([request, new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve(undefined);
+      }, 15_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class ActiveClock {
   private offset = 0;
   private since: number | null = null;
@@ -113,7 +135,7 @@ export class ScreenCapture {
     this.canvas.height = 720;
     const compositor = this.canvas.getContext("2d", { alpha: false });
     if (!compositor) {
-      void this.context.close();
+      void this.context.close().catch(() => {});
       throw recordingError("capture_unavailable");
     }
     this.compositor = compositor;
@@ -128,10 +150,9 @@ export class ScreenCapture {
       this.setDisplay(display);
       if (!await resumed) throw recordingError("capture_unavailable");
       try {
-        this.mic = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false,
-        });
-        for (const track of this.mic.getAudioTracks()) track.onended = () => {
+        this.mic = await selectMicrophone();
+        if (!hasLiveAudio(this.mic)) this.micIssue = "micUnavailable";
+        for (const track of this.mic?.getAudioTracks() ?? []) track.onended = () => {
           this.micIssue = "micUnavailable";
           this.publishSource();
           this.checkInputs();
@@ -156,7 +177,11 @@ export class ScreenCapture {
           this.callbacks.interrupted();
         }
         this.lastFrame = now;
-        this.drawFrame();
+        try {
+          this.drawFrame();
+        } catch {
+          this.fail(recordingError("capture_interrupted"));
+        }
       }, 1000 / 30);
       this.context.onstatechange = () => {
         if (!this.stopping && this.context.state === "suspended" && this.pause()) {
@@ -207,6 +232,7 @@ export class ScreenCapture {
     const source = this.display;
     if (!source || source.track.readyState !== "live" || source.video.readyState < 2) return;
     const { videoWidth, videoHeight } = source.video;
+    if (!videoWidth || !videoHeight) return;
     const scale = Math.min(width / videoWidth, height / videoHeight);
     const w = Math.round(videoWidth * scale);
     const h = Math.round(videoHeight * scale);
@@ -259,14 +285,15 @@ export class ScreenCapture {
     });
   }
 
-  private connectSystem() {
-    this.systemInput?.disconnect();
-    this.systemInput = undefined;
-    const track = this.display?.stream.getAudioTracks().find((track) => track.readyState === "live");
+  private connectSystem(display = this.display) {
+    const track = display?.stream.getAudioTracks().find((track) => track.readyState === "live");
+    let replacement: MediaStreamAudioSourceNode | undefined;
     if (track && this.branches) {
-      this.systemInput = this.context.createMediaStreamSource(new MediaStream([track]));
-      this.systemInput.connect(this.branches[1].gain);
+      replacement = this.context.createMediaStreamSource(new MediaStream([track]));
+      replacement.connect(this.branches[1].gain);
     }
+    this.systemInput?.disconnect();
+    this.systemInput = replacement;
   }
 
   private publishSource() {
@@ -289,20 +316,23 @@ export class ScreenCapture {
 
   private setDisplay(display: Display) {
     const previous = this.display;
+    this.connectSystem(display);
     this.display = display;
     display.track.onended = () => {
-      this.drawFrame();
       this.publishSource();
       this.checkInputs();
     };
     for (const track of display.stream.getAudioTracks()) {
       track.onended = () => {
-        this.connectSystem();
+        try {
+          this.connectSystem();
+        } catch {
+          this.fail(recordingError("capture_interrupted"));
+        }
         this.publishSource();
         this.checkInputs();
       };
     }
-    this.connectSystem();
     this.disposeDisplay(previous);
     this.publishSource();
   }
@@ -313,7 +343,14 @@ export class ScreenCapture {
     try {
       const candidate = await selectDisplay();
       if (this.stopping || this.released) this.disposeDisplay(candidate);
-      else this.setDisplay(candidate);
+      else {
+        try {
+          this.setDisplay(candidate);
+        } catch {
+          if (this.display !== candidate) this.disposeDisplay(candidate);
+          throw recordingError("capture_unavailable");
+        }
+      }
     } finally {
       this.switching = false;
     }
@@ -391,9 +428,15 @@ export class ScreenCapture {
   async stop(): Promise<SavedRecording> {
     this.stopping = true;
     this.clock.pause();
-    if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop();
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
+      if (this.recorder && this.recorder.state !== "inactive") {
+        try {
+          this.recorder.stop();
+        } catch {
+          this.fail(recordingError("capture_interrupted"));
+        }
+      }
       await Promise.race([
         this.terminal,
         new Promise<void>((resolve) => { timeout = setTimeout(() => {

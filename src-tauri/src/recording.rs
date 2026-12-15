@@ -197,9 +197,10 @@ fn reserve(db: &Database, journal: &Journal) -> Result<(File, PathBuf)> {
     id(&journal.session)?;
     id(&journal.meeting)?;
     db.run_blocking(|db, root| {
-        let media_path = db.query_row("SELECT media_path FROM meetings WHERE id=?1",
-            [&journal.meeting], |row| row.get::<_, Option<String>>(0))
+        let (media_path, syncing) = db.query_row("SELECT media_path, sync_status='syncing' FROM meetings WHERE id=?1",
+            [&journal.meeting], |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)))
             .optional()?.ok_or(ErrorKey::NotFound)?;
+        if syncing { return Err(ErrorKey::Busy.into()); }
         let occupied: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM media_staging WHERE session_id=?1 OR meeting_id=?2
              UNION ALL SELECT 1 FROM meetings WHERE media_path GLOB (?1 || '.*') OR

@@ -248,6 +248,7 @@ struct Mixer {
     sums: [f32; 3],
     meter_blocks: usize,
     last_reopen: [Option<Instant>; 2],
+    requested: [bool; 2],
     gain: [f32; 2],
 }
 
@@ -316,12 +317,13 @@ impl Mixer {
                 .is_some_and(|source| source.error.load(Ordering::Acquire))
             {
                 source.take();
-                if self.last_reopen[index]
-                    .is_none_or(|last| last.elapsed() > Duration::from_secs(5))
-                {
-                    self.last_reopen[index] = Some(Instant::now());
-                    *source = Source::open(&self.host, index == 1, &self.admission);
-                }
+            }
+            if source.is_none()
+                && self.requested[index]
+                && self.last_reopen[index].is_none_or(|last| last.elapsed() > Duration::from_secs(5))
+            {
+                self.last_reopen[index] = Some(Instant::now());
+                *source = Source::open(&self.host, index == 1, &self.admission);
             }
         }
         let available = self.sources.iter().flatten().count();
@@ -334,7 +336,9 @@ impl Mixer {
             self.current.loopback = loopback;
             self.sums = [0.; 3];
             self.meter_blocks = 0;
-            self.event(ErrorKey::CaptureDegraded.into(), true);
+            if self.requested != [mic, loopback] {
+                self.event(ErrorKey::CaptureDegraded.into(), true);
+            }
         }
         let adjust = self.blocks.is_multiple_of(100);
         let [mic, system] = &mut self.sources;
@@ -499,6 +503,7 @@ pub async fn start(window: WebviewWindow, db: Database, input: StartWasapiInput)
                         return Err(error);
                     }
                 };
+                let last_reopen = [(!current.mic).then(Instant::now), (!current.loopback).then(Instant::now)];
                 Ok(Mixer {
                     window,
                     db,
@@ -512,7 +517,8 @@ pub async fn start(window: WebviewWindow, db: Database, input: StartWasapiInput)
                     blocks: 0,
                     sums: [0.; 3],
                     meter_blocks: 0,
-                    last_reopen: [None; 2],
+                    last_reopen,
+                    requested: [request.mic, request.loopback],
                     gain: [1.; 2],
                 })
             };

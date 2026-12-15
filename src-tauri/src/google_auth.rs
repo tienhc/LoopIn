@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
+    sync::Mutex as StdMutex,
     time::Duration,
 };
 use tauri::{Emitter, Manager, WebviewWindow};
@@ -15,7 +16,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::Mutex,
+    sync::{oneshot, Mutex},
     time::timeout,
 };
 
@@ -28,6 +29,7 @@ pub struct GoogleAuth {
     pub operation: Mutex<()>,
     refresh: Mutex<()>,
     signing_in: AtomicBool,
+    cancel_login: StdMutex<Option<oneshot::Sender<()>>>,
     expired: AtomicBool,
 }
 
@@ -272,9 +274,12 @@ impl GoogleAuth {
         Ok((tokens.access_token, tokens.profile.sub))
     }
 
-    pub async fn reject_access_token(&self, window: &WebviewWindow) -> Result<()> {
+    pub async fn reject_access_token(&self, window: &WebviewWindow, rejected: &str) -> Result<()> {
         let _refresh = self.refresh.lock().await;
-        self.invalidate(window)
+        if read_tokens()?.is_some_and(|tokens| tokens.access_token == rejected) {
+            self.invalidate(window)?;
+        }
+        Ok(())
     }
 
     fn invalidate(&self, window: &WebviewWindow) -> Result<()> {
@@ -406,10 +411,46 @@ async fn read_callback(stream: &mut TcpStream, host: &str, state: &str) -> Callb
     }
 }
 
+struct LoginAttempt<'a>(&'a GoogleAuth);
+
+impl Drop for LoginAttempt<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut sender) = self.0.cancel_login.lock() {
+            sender.take();
+        }
+        self.0.signing_in.store(false, Ordering::Release);
+    }
+}
+
+async fn wait_for_callback(
+    listener: TcpListener,
+    host: &str,
+    state: &str,
+    lang: &str,
+    cancelled: oneshot::Receiver<()>,
+) -> Result<(TcpStream, Option<String>)> {
+    tokio::select! {
+        biased;
+        _ = cancelled => Err(ErrorKey::Cancelled.into()),
+        callback = timeout(Duration::from_secs(180), async {
+            loop {
+                let (mut stream, _) = listener.accept().await.map_err(|_| ErrorKey::OAuthFailed)?;
+                match timeout(Duration::from_secs(2), read_callback(&mut stream, host, state)).await {
+                    Ok(Callback::Code(code)) => return Ok::<_, ErrorKey>((stream, Some(code))),
+                    Ok(Callback::Denied) => return Ok((stream, None)),
+                    Ok(Callback::Unrelated) => reply(&mut stream, lang, "404 Not Found", false).await,
+                    _ => reply(&mut stream, lang, "400 Bad Request", false).await,
+                }
+            }
+        }) => Ok(callback.map_err(|_| ErrorKey::Timeout)??),
+    }
+}
+
 async fn complete_login(
     window: &WebviewWindow,
     auth: &GoogleAuth,
     lang: &str,
+    cancelled: oneshot::Receiver<()>,
 ) -> Result<AuthState> {
     let (id, secret) = configured()?;
     let verifier = random::<64>()?;
@@ -441,26 +482,8 @@ async fn complete_login(
         .opener()
         .open_url(url.as_str(), None::<&str>)
         .map_err(|_| ErrorKey::OAuthFailed)?;
-    let (mut stream, code) = timeout(Duration::from_secs(180), async {
-        loop {
-            let (mut stream, _) = listener.accept().await.map_err(|_| ErrorKey::OAuthFailed)?;
-            match timeout(
-                Duration::from_secs(2),
-                read_callback(&mut stream, &host, &state),
-            )
-            .await
-            {
-                Ok(Callback::Code(code)) => return Ok::<_, ErrorKey>((stream, Some(code))),
-                Ok(Callback::Denied) => return Ok((stream, None)),
-                Ok(Callback::Unrelated) => reply(&mut stream, lang, "404 Not Found", false).await,
-                _ => reply(&mut stream, lang, "400 Bad Request", false).await,
-            }
-        }
-    })
-    .await
-    .map_err(|_| ErrorKey::Timeout)??;
-    // No other request may use this attempt after the state has been consumed.
-    drop(listener);
+    let (mut stream, code) = wait_for_callback(listener, &host, &state, lang, cancelled).await?;
+    auth.cancel_login.lock().map_err(|_| ErrorKey::Internal)?.take();
     let result = async {
         let code = code.ok_or(ErrorKey::Cancelled)?;
         let client = cloud::client(30)?;
@@ -581,19 +604,32 @@ pub async fn google_login(
         serde_json::from_value(input.unwrap_or_default()).map_err(|_| ErrorKey::InvalidInput)?;
     let auth = window.state::<GoogleAuth>();
     let _operation = auth.operation.try_lock().map_err(|_| ErrorKey::Busy)?;
+    let (sender, cancelled) = oneshot::channel();
+    *auth.cancel_login.lock().map_err(|_| ErrorKey::Internal)? = Some(sender);
     auth.signing_in.store(true, Ordering::Release);
+    let attempt = LoginAttempt(&auth);
     emit(&window, &AuthState::SigningIn);
     let lang = match input.ui_lang {
         UiLanguage::Vi => "vi",
         UiLanguage::En => "en",
         UiLanguage::Ja => "ja",
     };
-    let result = complete_login(&window, &auth, lang).await;
-    auth.signing_in.store(false, Ordering::Release);
+    let result = complete_login(&window, &auth, lang, cancelled).await;
+    drop(attempt);
     if let Ok(state) = auth.state() {
         emit(&window, &state);
     }
     result
+}
+
+#[tauri::command]
+pub fn google_cancel_login(window: WebviewWindow) -> Result<()> {
+    check_window(&window)?;
+    let auth = window.state::<GoogleAuth>();
+    if let Some(sender) = auth.cancel_login.lock().map_err(|_| ErrorKey::Internal)?.take() {
+        let _ = sender.send(());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -641,6 +677,18 @@ pub async fn google_logout(window: WebviewWindow) -> Result<AuthState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_sign_in_closes_the_loopback_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (cancel, cancelled) = oneshot::channel();
+        cancel.send(()).unwrap();
+        let error = wait_for_callback(listener, &address.to_string(), "test-state", "en", cancelled)
+            .await.unwrap_err();
+        assert_eq!(serde_json::json!(error)["messageKey"], "cancelled");
+        assert!(TcpStream::connect(address).await.is_err());
+    }
 
     async fn callback(path: &str, host_override: Option<&str>) -> Callback {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

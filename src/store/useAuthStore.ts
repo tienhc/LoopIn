@@ -15,6 +15,7 @@ type AuthStore = {
   pullResult: DrivePullResult | null;
   load: () => Promise<void>;
   login: (language: UiLanguage) => Promise<void>;
+  cancelLogin: () => Promise<void>;
   logout: () => Promise<void>;
   pull: () => Promise<void>;
   sync: (id: string) => Promise<void>;
@@ -44,6 +45,13 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       if (failure.messageKey !== "cancelled") set({ error: failure });
     } finally {
       set({ pending: false });
+    }
+  },
+  async cancelLogin() {
+    try {
+      await tauriApi.googleCancelLogin();
+    } catch (error) {
+      set({ error: normalizeIpcError(error) });
     }
   },
   async logout() {

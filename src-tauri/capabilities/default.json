@@ -34,6 +34,7 @@
     "allow-set-wasapi-gains",
     "allow-import-audio-file",
     "allow-google-login",
+    "allow-google-cancel-login",
     "allow-google-logout",
     "allow-google-get-auth-state",
     "allow-drive-sync-meeting",

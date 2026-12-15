@@ -14,7 +14,7 @@ const HEADER: &[u8] = &[
 const VIDEO_BLOCK: &[u8] = &[0xA3, 0x88, 0x81, 0, 0, 0x80, 0xDE, 0xAD, 0x00, 0xFF];
 const AUDIO_BLOCK: &[u8] = &[0xA3, 0x87, 0x82, 0, 0, 0x80, 0xFE, 0xCD, 0x01];
 
-fn start(db: &Database) -> (Journal, File, PathBuf) {
+fn start_recording(db: &Database, mode: RecordingMode, mime: MediaMime) -> (Journal, File, PathBuf) {
     let meeting = db
         .run_blocking(|conn, root| {
             Database::create_meeting(
@@ -22,7 +22,7 @@ fn start(db: &Database) -> (Journal, File, PathBuf) {
                 root,
                 CreateMeetingInput {
                     id: "00000000-0000-4000-8000-000000000001".into(),
-                    title: "Screen capture".into(),
+                    title: "Capture recovery".into(),
                     spoken_language: SpokenLanguage::EnUs,
                 },
             )
@@ -31,11 +31,15 @@ fn start(db: &Database) -> (Journal, File, PathBuf) {
     let journal = Journal::new(
         "00000000-0000-4000-8000-000000000002".into(),
         meeting.card.id,
-        RecordingMode::Screen,
-        MediaMime::VideoWebm,
+        mode,
+        mime,
     );
     let (file, part) = reserve(db, &journal).unwrap();
     (journal, file, part)
+}
+
+fn start(db: &Database) -> (Journal, File, PathBuf) {
+    start_recording(db, RecordingMode::Screen, MediaMime::VideoWebm)
 }
 
 fn append_chunks(db: &Database, session: &str, mut file: File) {
@@ -139,5 +143,40 @@ fn startup_recovery_publishes_the_committed_prefix_without_duplicating_media() {
     assert!(!output
         .windows(uncommitted.len())
         .any(|window| window == uncommitted));
+    assert!(recover(&reopened, &[]).unwrap().is_empty());
+}
+
+#[test]
+fn startup_repairs_zero_length_wav_header_over_the_durable_pcm_prefix() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let db = Database::open(path.to_path_buf()).unwrap();
+    let (session, mut file, part) =
+        start_recording(&db, RecordingMode::Wasapi, MediaMime::AudioWav);
+    let samples = vec![123i16; 480];
+    // Model a worker interrupted with the initial header still on disk.
+    file.write_all(b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\0\0\0\0").unwrap();
+    for sample in &samples {
+        file.write_all(&sample.to_le_bytes()).unwrap();
+    }
+    file.sync_all().unwrap();
+    db.run_blocking(|conn, _| checkpoint(conn, &session.session, 44 + 960, 10))
+        .unwrap();
+    file.write_all(&[1, 2, 3]).unwrap();
+    drop(file);
+    drop(db);
+
+    let reopened = Database::open(path.to_path_buf()).unwrap();
+    let entries = recover(&reopened, &[]).unwrap();
+    let [RecoveryEntry::Recovered { saved, .. }] = entries.as_slice() else {
+        panic!("Expected one recovered WAV");
+    };
+    let published = saved.media.playback_path.as_ref().unwrap();
+    assert_eq!(fs::metadata(published).unwrap().len(), 1004);
+    assert_eq!(saved.meeting.duration_ms, 10);
+    assert_eq!(containers::audio_duration(File::open(published).unwrap(), MediaMime::AudioWav).unwrap(), 10);
+    let mut reader = hound::WavReader::open(published).unwrap();
+    assert_eq!(reader.samples::<i16>().collect::<hound::Result<Vec<_>>>().unwrap(), samples);
+    assert!(!part.exists());
     assert!(recover(&reopened, &[]).unwrap().is_empty());
 }

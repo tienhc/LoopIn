@@ -168,6 +168,17 @@ fn to_ms(value: f64) -> Result<u64> {
     Ok((value * 1000.0).round() as u64)
 }
 
+async fn whisper_file_size(file: &tokio::fs::File) -> Result<u64> {
+    let size = file.metadata().await.map_err(|_| ErrorKey::DiskIo)?.len();
+    if size > AUDIO_LIMIT {
+        return Err(IpcError::limit(AUDIO_LIMIT));
+    }
+    if size == 0 {
+        return Err(ErrorKey::UnsupportedMedia.into());
+    }
+    Ok(size)
+}
+
 #[tauri::command]
 pub async fn transcribe_meeting_whisper(
     window: WebviewWindow,
@@ -186,13 +197,7 @@ pub async fn transcribe_meeting_whisper(
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|_| ErrorKey::DiskIo)?;
-    let size = file.metadata().await.map_err(|_| ErrorKey::DiskIo)?.len();
-    if size > AUDIO_LIMIT {
-        return Err(IpcError::limit(AUDIO_LIMIT));
-    }
-    if size == 0 {
-        return Err(ErrorKey::UnsupportedMedia.into());
-    }
+    let size = whisper_file_size(&file).await?;
     let (provider, url, model) = match input.provider {
         WhisperProvider::Openai => (
             AiProvider::Openai,
@@ -485,5 +490,16 @@ mod tests {
                 "invalid_response"
             );
         }
+    }
+    #[tokio::test]
+    async fn whisper_rejects_oversized_files_before_building_the_upload() {
+        let file = tokio::fs::File::from_std(tempfile::tempfile().unwrap());
+        file.set_len(40_000_000).await.unwrap();
+        let error = whisper_file_size(&file).await.unwrap_err();
+        let error = serde_json::json!(error);
+        assert_eq!(error["messageKey"], "limit_exceeded");
+        assert_eq!(error["details"]["max"], AUDIO_LIMIT);
+        file.set_len(AUDIO_LIMIT).await.unwrap();
+        assert_eq!(whisper_file_size(&file).await.unwrap(), AUDIO_LIMIT);
     }
 }

@@ -500,7 +500,9 @@ fn delete_child(db: &mut Connection, table: &str, input: ChildRef) -> Result<()>
 
 pub(crate) fn touch(db: &Connection, key: &str) -> Result<()> {
     db.execute(
-        "UPDATE meetings SET updated_at = MAX(?2, updated_at + 1), sync_status = 'local_only' WHERE id = ?1",
+        "UPDATE meetings SET updated_at = MAX(?2, updated_at + 1),
+         sync_status = CASE WHEN sync_status = 'syncing' THEN 'syncing' ELSE 'local_only' END
+         WHERE id = ?1",
         params![key, now()],
     )?;
     Ok(())

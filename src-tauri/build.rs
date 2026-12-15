@@ -24,6 +24,7 @@ fn main() {
         "set_wasapi_gains",
         "import_audio_file",
         "google_login",
+        "google_cancel_login",
         "google_logout",
         "google_get_auth_state",
         "drive_sync_meeting",

@@ -185,6 +185,7 @@ pub fn run() -> tauri::Result<()> {
             recording::set_wasapi_gains,
             recording::import_audio_file,
             google_auth::google_login,
+            google_auth::google_cancel_login,
             google_auth::google_logout,
             google_auth::google_get_auth_state,
             google_drive::drive_sync_meeting,

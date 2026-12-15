@@ -68,7 +68,7 @@ export function NoteEditor({ meeting }: { meeting: Meeting }) {
   }
 
   const title = useTextDraft<HTMLInputElement>(card.title, (value) => persist({ field: "title", value }));
-  const notes = useTextDraft<HTMLTextAreaElement>(meeting.notesMarkdown, (value) => persist({ field: "notes_markdown", value }));
+  const notes = useTextDraft<HTMLTextAreaElement>(meeting.notesMarkdown, (value) => persist({ field: "notes_markdown", value }), 0);
   const tags = useDraft(card.tags, (value) => persist({ field: "tags", value }));
 
   function edit(prefix: string, suffix = "", useSelection = false) {

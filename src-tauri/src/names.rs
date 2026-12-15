@@ -92,4 +92,20 @@ mod tests {
         assert_eq!(long.encode_utf16().count(), 79);
         assert!(long.starts_with("Họp会議"));
     }
+
+    #[test]
+    fn windows_device_names_and_long_mixed_titles_are_safe() {
+        for name in ["CON", "prn", "AUX", "NUL", "COM1", "LPT9"] {
+            assert_eq!(sanitize_folder_name(&format!("{name}.txt. ")), format!("_{name}.txt"));
+            assert_eq!(sanitize_folder_name(&format!("{name} . ")), format!("_{name}"));
+        }
+        let tail = " NUL. \\/:*?\"<>|";
+        let mut title: String = "Tiếng 日本語 👩‍💻".repeat(24).chars().take(250 - tail.chars().count()).collect();
+        title.push_str(tail);
+        assert_eq!(title.chars().count(), 250);
+        let component = sanitize_folder_name(&title);
+        assert!(component.starts_with("Tiếng 日本語 👩‍💻"));
+        assert!(component.encode_utf16().count() <= 80);
+        assert!(!component.ends_with(['.', ' ']));
+    }
 }

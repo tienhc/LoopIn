@@ -178,8 +178,12 @@ pub fn repair_wav(path: &Path, bytes: u64) -> Result<u64> {
     {
         return Err(ErrorKey::UnsupportedMedia.into());
     }
-    let data = (bytes - 44) & !1;
-    let size = u32::try_from(data + 36).map_err(|_| ErrorKey::UnsupportedMedia)?;
+    let data = bytes.checked_sub(44).ok_or(ErrorKey::UnsupportedMedia)? & !1;
+    let size = data.checked_add(36)
+        .and_then(|size| u32::try_from(size).ok()).ok_or(ErrorKey::UnsupportedMedia)?;
+    if bytes > disk(file.metadata())?.len() {
+        return Err(ErrorKey::DiskIo.into());
+    }
     disk(file.set_len(data + 44))?;
     disk(jump(&mut file, 4).and_then(|()| file.write_all(&size.to_le_bytes())))?;
     disk(jump(&mut file, 40).and_then(|()| file.write_all(&(data as u32).to_le_bytes())))?;

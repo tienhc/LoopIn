@@ -92,7 +92,7 @@ export class SpeechService {
           if (this.current !== recognition) return;
           if (["not-allowed", "service-not-allowed", "language-not-supported"].includes(error)) {
             failures = 6;
-          } else if (error !== "no-speech" && error !== "aborted") {
+          } else if (error !== "aborted") {
             failures++;
           }
         };
@@ -120,7 +120,11 @@ export class SpeechService {
     this.current = undefined;
     if (recognition) {
       recognition.onresult = recognition.onerror = recognition.onend = null;
-      recognition.abort();
+      try {
+        recognition.abort();
+      } catch {
+        // The runtime may already have torn down the recognition session.
+      }
     }
   }
 }

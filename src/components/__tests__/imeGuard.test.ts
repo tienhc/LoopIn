@@ -84,3 +84,44 @@ it("renders only note timestamps as seek buttons in multilingual Markdown", asyn
     expect(usePlaybackStore.getState().request).toEqual({ meetingId: meeting.card.id, ms });
   }
 });
+
+it("commits notes immediately after IME completion and coalesces edits during a write", async () => {
+  let acknowledge!: (saved: typeof meeting) => void;
+  const firstWrite = new Promise<typeof meeting>((resolve) => { acknowledge = resolve; });
+  const update = vi.spyOn(tauriApi, "update_meeting").mockReturnValueOnce(firstWrite).mockResolvedValue(meeting);
+  await act(async () => root.render(createElement(NoteEditor, { meeting })));
+  const editor = container.querySelector("textarea")!;
+  const type = (value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, value);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const values = () => update.mock.calls.map(([{ change }]) => change.value);
+
+  await act(async () => {
+    editor.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    type("ぎじ");
+  });
+  expect(values()).toEqual([]);
+  await act(async () => {
+    type("議事録");
+    editor.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+  });
+  expect(values()).toEqual(["議事録"]);
+  await act(async () => { type("議事録 mô"); type("議事録 một"); });
+  expect(values()).toEqual(["議事録"]);
+  await act(async () => { acknowledge(meeting); });
+  expect(values()).toEqual(["議事録", "議事録 một"]);
+});
+
+it("keeps restored HTML, external links and images inert in the notes preview", async () => {
+  const notesMarkdown = [
+    "**Visible notes**",
+    "<script>ignored()</script>",
+    "<img src=x onerror='ignored()'>",
+    "[external](https://example.invalid) ![image](https://example.invalid/image.png)",
+  ].join("\n\n");
+  await act(async () => root.render(createElement(NoteEditor, { meeting: { ...meeting, notesMarkdown } })));
+  const preview = container.querySelector(".markdown-preview")!;
+  expect(preview.querySelector("strong")?.textContent).toBe("Visible notes");
+  expect(preview.querySelector("script, img, a, [onerror]")).toBeNull();
+});

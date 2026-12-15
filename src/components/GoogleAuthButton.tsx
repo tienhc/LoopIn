@@ -11,7 +11,7 @@ import type { MeetLiteEvents } from "../types/meeting";
 export function GoogleAuthButton({ locked }: { locked: boolean }) {
   const { t, language } = useTranslation();
   const copy = phase5[language];
-  const { auth, pending, error, pulling, syncId, pullResult, download, login, logout, pull } = useAuthStore();
+  const { auth, pending, error, pulling, syncId, pullResult, download, login, cancelLogin, logout, pull } = useAuthStore();
   useEffect(() => {
     if (!isTauri()) return;
     let disposed = false;
@@ -59,6 +59,8 @@ export function GoogleAuthButton({ locked }: { locked: boolean }) {
       <button type="button" className="tool-button" disabled={busy || auth?.status === "signing_in"} onClick={() => void login(language)}>
         <LogIn size={16} aria-hidden="true" />{auth?.status === "signing_in" ? copy.signingIn : copy.signIn}
       </button>
+      {auth?.status === "signing_in" && <button type="button" className="tool-button"
+        onClick={() => void cancelLogin()}>{t.common.cancel}</button>}
     </>}
     {error && syncId === null && <p className="error-text" role="alert">{formatIpcError(error, t, language)}</p>}
     {download && <div className="drive-badge">
