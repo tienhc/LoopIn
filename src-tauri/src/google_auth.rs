@@ -1,0 +1,698 @@
+use crate::{cloud, db::Database, ipc::*, secrets};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use chrono::Utc;
+use rand::{rngs::OsRng, TryRngCore};
+use reqwest::{Client, Url};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use tauri::{Emitter, Manager, WebviewWindow};
+use tauri_plugin_opener::OpenerExt;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::Mutex,
+    time::timeout,
+};
+
+const SLOT: &str = "google_oauth_tokens";
+const TOKEN: &str = "https://oauth2.googleapis.com/token";
+const SCOPE: &str = "openid email profile https://www.googleapis.com/auth/drive.file";
+
+#[derive(Default)]
+pub struct GoogleAuth {
+    pub operation: Mutex<()>,
+    refresh: Mutex<()>,
+    signing_in: AtomicBool,
+    expired: AtomicBool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AuthState {
+    SignedOut {
+        reason: Option<&'static str>,
+    },
+    SigningIn,
+    SignedIn {
+        email: String,
+        name: Option<String>,
+        picture: Option<String>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+struct Profile {
+    sub: String,
+    email: String,
+    email_verified: bool,
+    name: Option<String>,
+    picture: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Credentials {
+    access_token: String,
+    refresh_token: String,
+    expires_at: i64,
+    #[serde(flatten)]
+    profile: Profile,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_in: u64,
+    scope: Option<String>,
+}
+
+fn configured() -> Result<(String, String)> {
+    fn resolve(compiled: Option<&str>, name: &str) -> Option<String> {
+        compiled
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                std::env::var(name)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+    }
+    Ok((
+        resolve(option_env!("GOOGLE_CLIENT_ID"), "GOOGLE_CLIENT_ID")
+            .ok_or(ErrorKey::GoogleSetupRequired)?,
+        resolve(option_env!("GOOGLE_CLIENT_SECRET"), "GOOGLE_CLIENT_SECRET")
+            .ok_or(ErrorKey::GoogleSetupRequired)?,
+    ))
+}
+
+fn read_tokens() -> Result<Option<Credentials>> {
+    let Some(pointer) = secrets::read(SLOT)? else {
+        return Ok(None);
+    };
+    let (slot, rest) = pointer
+        .split_once(':')
+        .ok_or(ErrorKey::CredentialsUnavailable)?;
+    let (count, digest) = rest
+        .split_once(':')
+        .ok_or(ErrorKey::CredentialsUnavailable)?;
+    let count = count
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=32).contains(n))
+        .ok_or(ErrorKey::CredentialsUnavailable)?;
+    if !matches!(slot, "a" | "b") {
+        return Err(ErrorKey::CredentialsUnavailable.into());
+    }
+    let mut data = String::new();
+    for index in 0..count {
+        data.push_str(
+            &secrets::read(&format!("{SLOT}_{slot}_{index}"))?
+                .ok_or(ErrorKey::CredentialsUnavailable)?,
+        );
+    }
+    if format!("{:x}", Sha256::digest(data.as_bytes())) != digest {
+        return Err(ErrorKey::CredentialsUnavailable.into());
+    }
+    let data = URL_SAFE_NO_PAD
+        .decode(data)
+        .map_err(|_| ErrorKey::CredentialsUnavailable)?;
+    Ok(Some(
+        serde_json::from_slice(&data).map_err(|_| ErrorKey::CredentialsUnavailable)?,
+    ))
+}
+
+fn clean_slot(slot: &str) {
+    for index in 0..32 {
+        let _ = secrets::delete(&format!("{SLOT}_{slot}_{index}"));
+    }
+}
+
+fn write_tokens(tokens: &Credentials) -> Result<()> {
+    // Windows Credential Manager limits the size of each generic credential.
+    // Publish a pointer only after writing every chunk to the other slot.
+    let data = URL_SAFE_NO_PAD.encode(serde_json::to_vec(tokens).map_err(|_| ErrorKey::Internal)?);
+    let old = secrets::read(SLOT)?;
+    let (current, previous) = if old.as_deref().is_some_and(|value| value.starts_with("a:")) {
+        ("b", "a")
+    } else {
+        ("a", "b")
+    };
+    let chunks = data.as_bytes().chunks(1024);
+    let count = chunks.len();
+    if count > 32 {
+        return Err(ErrorKey::InvalidResponse.into());
+    }
+    let result = (|| {
+        for (index, chunk) in chunks.enumerate() {
+            secrets::write(
+                &format!("{SLOT}_{current}_{index}"),
+                std::str::from_utf8(chunk).map_err(|_| ErrorKey::Internal)?,
+            )?;
+        }
+        let digest = Sha256::digest(data.as_bytes());
+        secrets::write(SLOT, &format!("{current}:{count}:{digest:x}"))
+    })();
+    clean_slot(if result.is_ok() { previous } else { current });
+    result
+}
+
+fn clear_tokens() -> Result<()> {
+    secrets::delete(SLOT)?;
+    clean_slot("a");
+    clean_slot("b");
+    Ok(())
+}
+
+fn random<const N: usize>() -> Result<String> {
+    let mut data = [0; N];
+    OsRng
+        .try_fill_bytes(&mut data)
+        .map_err(|_| ErrorKey::Internal)?;
+    Ok(URL_SAFE_NO_PAD.encode(data))
+}
+
+fn signed_in(tokens: &Credentials) -> AuthState {
+    AuthState::SignedIn {
+        email: tokens.profile.email.clone(),
+        name: tokens.profile.name.clone(),
+        picture: tokens.profile.picture.clone(),
+    }
+}
+
+fn emit(window: &WebviewWindow, state: &AuthState) {
+    let _ = window.emit_to("main", "auth:state-changed", state);
+}
+
+impl GoogleAuth {
+    pub fn subject(&self) -> Result<String> {
+        read_tokens()?
+            .map(|tokens| tokens.profile.sub)
+            .ok_or_else(|| {
+                if self.expired.load(Ordering::Acquire) {
+                    ErrorKey::ReauthRequired
+                } else {
+                    ErrorKey::AuthRequired
+                }
+                .into()
+            })
+    }
+
+    fn state(&self) -> Result<AuthState> {
+        if self.signing_in.load(Ordering::Acquire) {
+            return Ok(AuthState::SigningIn);
+        }
+        Ok(match read_tokens()? {
+            Some(tokens) => signed_in(&tokens),
+            None => AuthState::SignedOut {
+                reason: self
+                    .expired
+                    .load(Ordering::Acquire)
+                    .then_some("session_expired"),
+            },
+        })
+    }
+
+    pub async fn get_valid_access_token(
+        &self,
+        window: &WebviewWindow,
+        client: &Client,
+        rejected: Option<&str>,
+    ) -> Result<(String, String)> {
+        let _lock = self.refresh.lock().await;
+        let mut tokens = read_tokens()?.ok_or_else(|| {
+            if self.expired.load(Ordering::Acquire) {
+                ErrorKey::ReauthRequired
+            } else {
+                ErrorKey::AuthRequired
+            }
+        })?;
+        if tokens.expires_at > Utc::now().timestamp() + 120
+            && rejected != Some(tokens.access_token.as_str())
+        {
+            return Ok((tokens.access_token, tokens.profile.sub));
+        }
+        let (id, secret) = configured()?;
+        let response = client
+            .post(TOKEN)
+            .timeout(Duration::from_secs(30))
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &tokens.refresh_token),
+                ("client_id", &id),
+                ("client_secret", &secret),
+            ])
+            .send()
+            .await
+            .map_err(cloud::network)?;
+        if !response.status().is_success() {
+            let status = response.status();
+            if status.is_client_error() {
+                let body: serde_json::Value = cloud::json(response, 65536).await?;
+                if body.get("error").and_then(|error| error.as_str()) == Some("invalid_grant") {
+                    self.invalidate(window)?;
+                    return Err(ErrorKey::ReauthRequired.into());
+                }
+            } else if status.is_server_error() {
+                return Err(ErrorKey::Network.into());
+            }
+            return Err(ErrorKey::OAuthFailed.into());
+        }
+        let response: TokenResponse = cloud::json(response, 65536).await?;
+        tokens.expires_at = expiry(&response)?;
+        tokens.access_token = response.access_token;
+        if let Some(refresh) = response.refresh_token.filter(|value| !value.is_empty()) {
+            tokens.refresh_token = refresh;
+        }
+        write_tokens(&tokens)?;
+        Ok((tokens.access_token, tokens.profile.sub))
+    }
+
+    pub async fn reject_access_token(&self, window: &WebviewWindow) -> Result<()> {
+        let _refresh = self.refresh.lock().await;
+        self.invalidate(window)
+    }
+
+    fn invalidate(&self, window: &WebviewWindow) -> Result<()> {
+        clear_tokens()?;
+        self.expired.store(true, Ordering::Release);
+        emit(
+            window,
+            &AuthState::SignedOut {
+                reason: Some("session_expired"),
+            },
+        );
+        Ok(())
+    }
+}
+
+fn expiry(response: &TokenResponse) -> Result<i64> {
+    if response.access_token.is_empty()
+        || response.expires_in == 0
+        || response.expires_in > 86400
+        || response.scope.as_ref().is_some_and(|scope| {
+            !scope
+                .split_whitespace()
+                .any(|entry| entry == "https://www.googleapis.com/auth/drive.file")
+        })
+    {
+        return Err(ErrorKey::InvalidResponse.into());
+    }
+    Ok(Utc::now().timestamp() + response.expires_in as i64)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CallbackCopy {
+    success_title: String,
+    success: String,
+    error_title: String,
+    error: String,
+}
+
+async fn reply(stream: &mut TcpStream, lang: &str, status: &str, success: bool) {
+    let copy: std::collections::HashMap<String, CallbackCopy> =
+        serde_json::from_str(include_str!("i18n/oauth.json")).expect("valid OAuth translations");
+    let copy = &copy[lang];
+    let (title, body) = if success {
+        (&copy.success_title, &copy.success)
+    } else {
+        (&copy.error_title, &copy.error)
+    };
+    let html = format!(
+        r#"<!doctype html><html lang="{lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title><style>body{{font-family:Segoe UI,Meiryo,sans-serif;max-width:40rem;margin:10vh auto;padding:1.5rem;line-height:1.6;color:#172034}}</style><main><h1>{title}</h1><p>{body}</p></main></html>"#
+    );
+    let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{html}", html.len());
+    let _ = timeout(Duration::from_secs(2), async {
+        stream.write_all(response.as_bytes()).await?;
+        stream.shutdown().await
+    })
+    .await;
+}
+
+enum Callback {
+    Unrelated,
+    Invalid,
+    Denied,
+    Code(String),
+}
+
+async fn read_callback(stream: &mut TcpStream, host: &str, state: &str) -> Callback {
+    let mut data = [0; 8192];
+    let mut used = 0;
+    loop {
+        let Ok(count) = stream.read(&mut data[used..]).await else {
+            return Callback::Invalid;
+        };
+        if count == 0 {
+            return Callback::Invalid;
+        }
+        used += count;
+        let mut headers = [httparse::EMPTY_HEADER; 32];
+        let mut request = httparse::Request::new(&mut headers);
+        match request.parse(&data[..used]) {
+            Ok(httparse::Status::Partial) if used < data.len() => continue,
+            Ok(httparse::Status::Complete(_)) => {}
+            _ => return Callback::Invalid,
+        }
+        let Some((path, query)) = request.path.and_then(|path| path.split_once('?')) else {
+            return if request.path == Some("/callback") {
+                Callback::Invalid
+            } else {
+                Callback::Unrelated
+            };
+        };
+        if path != "/callback" {
+            return Callback::Unrelated;
+        }
+        let hosts: Vec<_> = request
+            .headers
+            .iter()
+            .filter(|header| header.name.eq_ignore_ascii_case("host"))
+            .collect();
+        if request.method != Some("GET") || hosts.len() != 1 || hosts[0].value != host.as_bytes() {
+            return Callback::Invalid;
+        }
+        let Ok(url) = Url::parse(&format!("http://{host}/callback?{query}")) else {
+            return Callback::Invalid;
+        };
+        let mut fields = std::collections::HashMap::new();
+        for (key, value) in url.query_pairs() {
+            if matches!(key.as_ref(), "state" | "code" | "error")
+                && (value.is_empty()
+                    || fields
+                        .insert(key.into_owned(), value.into_owned())
+                        .is_some())
+            {
+                return Callback::Invalid;
+            }
+        }
+        if fields.get("state").map(String::as_str) != Some(state) {
+            return Callback::Invalid;
+        }
+        return match (fields.remove("code"), fields.contains_key("error")) {
+            (Some(code), false) => Callback::Code(code),
+            (None, true) => Callback::Denied,
+            _ => Callback::Invalid,
+        };
+    }
+}
+
+async fn complete_login(
+    window: &WebviewWindow,
+    auth: &GoogleAuth,
+    lang: &str,
+) -> Result<AuthState> {
+    let (id, secret) = configured()?;
+    let verifier = random::<64>()?;
+    let state = random::<32>()?;
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|_| ErrorKey::OAuthFailed)?;
+    let host = listener
+        .local_addr()
+        .map_err(|_| ErrorKey::OAuthFailed)?
+        .to_string();
+    let redirect = format!("http://{host}/callback");
+    let mut url = Url::parse("https://accounts.google.com/o/oauth2/v2/auth")
+        .map_err(|_| ErrorKey::Internal)?;
+    url.query_pairs_mut().extend_pairs([
+        ("client_id", id.as_str()),
+        ("redirect_uri", &redirect),
+        ("response_type", "code"),
+        ("scope", SCOPE),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+        ("state", &state),
+        ("access_type", "offline"),
+        ("prompt", "consent"),
+        ("hl", lang),
+    ]);
+    window
+        .opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|_| ErrorKey::OAuthFailed)?;
+    let (mut stream, code) = timeout(Duration::from_secs(180), async {
+        loop {
+            let (mut stream, _) = listener.accept().await.map_err(|_| ErrorKey::OAuthFailed)?;
+            match timeout(
+                Duration::from_secs(2),
+                read_callback(&mut stream, &host, &state),
+            )
+            .await
+            {
+                Ok(Callback::Code(code)) => return Ok::<_, ErrorKey>((stream, Some(code))),
+                Ok(Callback::Denied) => return Ok((stream, None)),
+                Ok(Callback::Unrelated) => reply(&mut stream, lang, "404 Not Found", false).await,
+                _ => reply(&mut stream, lang, "400 Bad Request", false).await,
+            }
+        }
+    })
+    .await
+    .map_err(|_| ErrorKey::Timeout)??;
+    // No other request may use this attempt after the state has been consumed.
+    drop(listener);
+    let result = async {
+        let code = code.ok_or(ErrorKey::Cancelled)?;
+        let client = cloud::client(30)?;
+        let response = client
+            .post(TOKEN)
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("code_verifier", &verifier),
+                ("redirect_uri", &redirect),
+                ("client_id", &id),
+                ("client_secret", &secret),
+            ])
+            .send()
+            .await
+            .map_err(cloud::network)?;
+        cloud::status(&response).map_err(|_| ErrorKey::OAuthFailed)?;
+        let token: TokenResponse = cloud::json(response, 65536).await?;
+        let expires_at = expiry(&token)?;
+        let response = client
+            .get("https://www.googleapis.com/oauth2/v3/userinfo")
+            .bearer_auth(&token.access_token)
+            .send()
+            .await
+            .map_err(cloud::network)?;
+        cloud::status(&response).map_err(|_| ErrorKey::OAuthFailed)?;
+        let mut profile: Profile = cloud::json(response, 65536).await?;
+        if profile.sub.is_empty() || profile.email.is_empty() || !profile.email_verified {
+            return Err(ErrorKey::InvalidResponse.into());
+        }
+        profile.picture = profile.picture.filter(|picture| {
+            Url::parse(picture).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url
+                        .host_str()
+                        .is_some_and(|host| host.ends_with(".googleusercontent.com"))
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+        });
+        let _refresh = auth.refresh.lock().await;
+        let previous = read_tokens()?;
+        let refresh_token = token
+            .refresh_token
+            .filter(|token| !token.is_empty())
+            .or_else(|| {
+                previous
+                    .as_ref()
+                    .filter(|old| old.profile.sub == profile.sub)
+                    .map(|old| old.refresh_token.clone())
+            })
+            .ok_or(ErrorKey::OAuthFailed)?;
+        let sub = profile.sub.clone();
+        let credentials = Credentials {
+            access_token: token.access_token,
+            refresh_token,
+            expires_at,
+            profile,
+        };
+        write_tokens(&credentials)?;
+        let bound = window
+            .state::<Database>()
+            .run(move |db, _| bind_account(db, &sub))
+            .await;
+        if let Err(error) = bound {
+            match previous {
+                Some(previous) => write_tokens(&previous)?,
+                None => clear_tokens()?,
+            }
+            return Err(error);
+        }
+        auth.expired.store(false, Ordering::Release);
+        Ok(signed_in(&credentials))
+    }
+    .await;
+    reply(
+        &mut stream,
+        lang,
+        if result.is_ok() {
+            "200 OK"
+        } else {
+            "400 Bad Request"
+        },
+        result.is_ok(),
+    )
+    .await;
+    result
+}
+
+pub fn bind_account(db: &mut rusqlite::Connection, subject: &str) -> Result<()> {
+    let tx = db.transaction()?;
+    let owner: Option<String> = tx
+        .query_row(
+            "SELECT account_sub FROM drive_account WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if owner.as_deref() != Some(subject) {
+        tx.execute("UPDATE meetings SET drive_folder_id=NULL, drive_meta_file_id=NULL, drive_media_file_id=NULL, last_synced_at=NULL, sync_status='local_only'", [])?;
+        tx.execute("INSERT INTO drive_account VALUES (1, ?1, NULL) ON CONFLICT(singleton) DO UPDATE SET account_sub=?1, root_folder_id=NULL", params![subject])?;
+        tx.execute(
+            "DELETE FROM app_settings WHERE key='drive_root_folder_id'",
+            [],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn google_login(
+    window: WebviewWindow,
+    input: Option<serde_json::Value>,
+) -> Result<AuthState> {
+    check_window(&window)?;
+    let input: GoogleLoginInput =
+        serde_json::from_value(input.unwrap_or_default()).map_err(|_| ErrorKey::InvalidInput)?;
+    let auth = window.state::<GoogleAuth>();
+    let _operation = auth.operation.try_lock().map_err(|_| ErrorKey::Busy)?;
+    auth.signing_in.store(true, Ordering::Release);
+    emit(&window, &AuthState::SigningIn);
+    let lang = match input.ui_lang {
+        UiLanguage::Vi => "vi",
+        UiLanguage::En => "en",
+        UiLanguage::Ja => "ja",
+    };
+    let result = complete_login(&window, &auth, lang).await;
+    auth.signing_in.store(false, Ordering::Release);
+    if let Ok(state) = auth.state() {
+        emit(&window, &state);
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn google_get_auth_state(window: WebviewWindow) -> Result<AuthState> {
+    check_window(&window)?;
+    let auth = window.state::<GoogleAuth>();
+    if auth.signing_in.load(Ordering::Acquire) {
+        return Ok(AuthState::SigningIn);
+    }
+    let _refresh = auth.refresh.lock().await;
+    let state = auth.state()?;
+    if matches!(state, AuthState::SignedIn { .. }) {
+        let subject = auth.subject()?;
+        window
+            .state::<Database>()
+            .run(move |db, _| bind_account(db, &subject))
+            .await?;
+    }
+    Ok(state)
+}
+
+#[tauri::command]
+pub async fn google_logout(window: WebviewWindow) -> Result<AuthState> {
+    check_window(&window)?;
+    let auth = window.state::<GoogleAuth>();
+    let _operation = auth.operation.try_lock().map_err(|_| ErrorKey::Busy)?;
+    let _refresh = auth.refresh.lock().await;
+    let tokens = read_tokens().ok().flatten();
+    clear_tokens()?;
+    auth.expired.store(false, Ordering::Release);
+    let state = AuthState::SignedOut { reason: None };
+    emit(&window, &state);
+    if let Some(tokens) = tokens {
+        if let Ok(client) = cloud::client(5) {
+            let _ = client
+                .post("https://oauth2.googleapis.com/revoke")
+                .form(&[("token", tokens.refresh_token)])
+                .send()
+                .await;
+        }
+    }
+    Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn callback(path: &str, host_override: Option<&str>) -> Callback {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let host = address.to_string();
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let (mut stream, _) = listener.accept().await.unwrap();
+        client
+            .write_all(
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n",
+                    host_override.unwrap_or(&host)
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        read_callback(&mut stream, &host, "expected").await
+    }
+
+    #[tokio::test]
+    async fn callback_validates_route_host_and_unique_state() {
+        assert!(
+            matches!(callback("/callback?code=abc&state=expected", None).await, Callback::Code(code) if code == "abc")
+        );
+        assert!(matches!(
+            callback("/callback?error=access_denied&state=expected", None).await,
+            Callback::Denied
+        ));
+        assert!(matches!(
+            callback("/callback?code=abc&state=wrong", None).await,
+            Callback::Invalid
+        ));
+        assert!(matches!(
+            callback("/callback?code=abc&state=expected&state=expected", None).await,
+            Callback::Invalid
+        ));
+        assert!(matches!(
+            callback("/callback?code=abc&state=expected", Some("example.org")).await,
+            Callback::Invalid
+        ));
+        assert!(matches!(
+            callback("/favicon.ico", None).await,
+            Callback::Unrelated
+        ));
+    }
+
+    #[test]
+    fn callback_locales_have_success_and_error_copy() {
+        let copy: std::collections::HashMap<String, CallbackCopy> =
+            serde_json::from_str(include_str!("i18n/oauth.json")).unwrap();
+        assert_eq!(copy.len(), 3);
+        for locale in ["vi", "en", "ja"] {
+            let copy = &copy[locale];
+            assert!(!copy.success.trim().is_empty() && !copy.error.trim().is_empty());
+            assert!(!copy.success_title.trim().is_empty() && !copy.error_title.trim().is_empty());
+        }
+    }
+}

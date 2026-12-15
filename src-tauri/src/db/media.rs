@@ -97,3 +97,25 @@ pub fn retry_cleanup(db: &mut Connection, root: &Path) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+
+pub fn clean_interrupted_downloads(root: &Path) {
+    let Ok(root) = checked_root(root) else { return };
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let is_download = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("restore-"))
+            .and_then(|name| name.strip_suffix(".part"))
+            .and_then(|name| name.split_at_checked(36))
+            .is_some_and(|(key, suffix)| id(key).is_ok() && suffix.starts_with('-'));
+        if is_download
+            && fs::symlink_metadata(entry.path())
+                .is_ok_and(|meta| meta.is_file() && !is_link(&meta))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}

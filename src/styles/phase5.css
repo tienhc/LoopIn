@@ -1,0 +1,71 @@
+.meeting-screen, .phase-panel, .google-account, .phase-dialog { display: grid; gap: 12px; }
+.phase-panel, .export-controls { padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.phase-panel h2, .phase-dialog h2 { font-size: 1.1rem; font-weight: 700; }
+.phase-panel h3, .phase-dialog h3 { font-weight: 650; }
+.phase-actions, .drive-badge, .phase-heading, .action-check { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.phase-heading { justify-content: space-between; }
+.drive-badge progress { width: 5rem; accent-color: var(--accent); }
+.phase-grid { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
+.phase-grid label, .phase-actions > label { display: grid; gap: 4px; font-size: .85rem; }
+.phase-grid :is(input, select), .credential-row input, .phase-actions select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas);
+  color: inherit;
+}
+.google-account { font-size: .8rem; }
+.google-profile { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.google-profile img { height: 30px; width: 30px; border-radius: 50%; }
+.google-profile small, .print-action small { display: block; }
+.phase-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  margin: auto;
+  padding: 20px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--canvas);
+  color: var(--ink);
+}
+.phase-dialog:not([open]), .print-minutes { display: none; }
+.phase-dialog::backdrop { background: rgb(10 18 30 / 60%); }
+.credential-row, .action-list li { display: grid; gap: 6px; padding-block: 8px; border-top: 1px solid var(--line); }
+.action-check { flex-wrap: nowrap; align-items: baseline; overflow-wrap: anywhere; }
+.decision-list { list-style: disc; padding-inline-start: 1.5em; }
+.generated-copy { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@page { size: A4; margin: 15mm; }
+@media print {
+  .app-shell, .workspace, .workspace .workspace-content {
+    display: block;
+    height: auto;
+    min-height: 0;
+    max-width: none;
+    overflow: visible;
+    margin: 0;
+    padding: 0;
+  }
+  .phase-dialog, .empty-workspace { display: none !important; }
+  .print-minutes {
+    display: block;
+    color: #111;
+    background: white;
+    font: 10.5pt/1.55 Inter, "Segoe UI", "Noto Sans JP", "Yu Gothic UI", Meiryo, sans-serif;
+    overflow-wrap: anywhere;
+  }
+  .print-minutes h1 { font-size: 22pt; font-weight: 700; margin-bottom: 5mm; }
+  .print-minutes h2 { font-size: 14pt; font-weight: 650; margin-top: 6mm; }
+  .print-minutes :is(h1,h2,h3,h4,h5,h6) { break-after: avoid; }
+  .print-minutes :is(p, li) { margin-block: 2mm; orphans: 2; widows: 2; }
+  .print-minutes ul { list-style: disc; padding-inline-start: 5mm; }
+  .print-minutes ol { list-style: decimal; padding-inline-start: 5mm; }
+  .print-minutes dl { display: grid; grid-template-columns: max-content 1fr; gap: 2mm 5mm; }
+  .print-minutes :is(pre, code) { white-space: pre-wrap; }
+  .print-minutes time, .print-minutes dt { font-weight: 650; }
+  .print-minutes :is(th,td) { border: 1px solid #aaa; padding: 1mm 2mm; }
+}

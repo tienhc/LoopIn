@@ -65,6 +65,7 @@ export type Settings = {
   theme: Theme; uiLanguage: UiLanguage; spokenLanguage: SpokenLanguage;
   whisperLanguage: WhisperLanguage; summaryLanguage: SummaryLanguage;
   summaryEndpoint: SummaryEndpoint | null;
+  summaryModel: string | null;
   aiProvider: AiProvider; whisperProvider: WhisperProvider;
 };
 export type SettingInput =
@@ -74,6 +75,7 @@ export type SettingInput =
   | { key: "whisper_language"; value: WhisperLanguage }
   | { key: "summary_language"; value: SummaryLanguage }
   | { key: "summary_endpoint"; value: SummaryEndpoint | null }
+  | { key: "summary_model"; value: string | null }
   | { key: "ai_provider"; value: AiProvider }
   | { key: "whisper_provider"; value: WhisperProvider };
 export type SessionRef = { sessionId: Id };
@@ -90,18 +92,16 @@ export type RecoveryEntry =
   | (SessionRef & MeetingRef & { status: "discarded_empty" })
   | (SessionRef & MeetingRef & { status: "failed"; error: IpcError });
 export type AuthState =
-  | { status: "signed_out" }
+  | { status: "signed_out"; reason: "session_expired" | null }
   | { status: "signing_in" }
-  | { status: "signed_in"; email: string }
-  | { status: "reauth_required" };
+  | { status: "signed_in"; email: string; name: string | null; picture: string | null };
 export type DriveSyncResult = MeetingRef & { status: SyncStatus; lastSyncedAt: Ms };
 export type DrivePullFailure = { driveFolderId: string; error: IpcError };
 export type DrivePullResult = { restoredMeetingIds: Id[]; skippedCount: number; failures: DrivePullFailure[] };
-export type KeySlot = "openai_whisper" | "groq_whisper" | "summary";
-export type KeyRef = { slot: KeySlot };
-export type SaveApiKeyInput = KeyRef & { secret: string };
+export type KeyRef = { provider: AiProvider };
+export type SaveApiKeyInput = KeyRef & { key: string };
 export type TranscribeInput = MeetingRef & { provider: WhisperProvider; language: WhisperLanguage };
-export type SummaryInput = MeetingRef & { language: SummaryLanguage };
+export type SummaryInput = MeetingRef & { provider: AiProvider; language: SummaryLanguage };
 export type ExportInput = MeetingRef & { format: ExportFormat; expectedUpdatedAt: Ms };
 export type ExportResult = { format: ExportFormat; fileName: string };
 
@@ -109,7 +109,7 @@ export type ErrorKey =
   | "invalid_input" | "not_found" | "conflict" | "busy" | "cancelled" | "permission_denied"
   | "unsupported_media" | "capture_unavailable" | "capture_degraded" | "capture_interrupted"
   | "empty_recording" | "out_of_order" | "limit_exceeded" | "disk_io" | "database"
-  | "credentials_unavailable" | "auth_required" | "reauth_required" | "oauth_failed" | "timeout"
+  | "credentials_unavailable" | "google_setup_required" | "auth_required" | "reauth_required" | "oauth_failed" | "timeout"
   | "key_missing" | "provider_rejected" | "invalid_response" | "rate_limited" | "network"
   | "invalid_restore" | "print_failed" | "internal";
 export type ErrorDetails = { kind: "sequence"; expectedSequence: number } | { kind: "limit"; max: number };
@@ -119,11 +119,13 @@ export type WasapiLevelEvent = SessionRef & {
 };
 export type RecordingErrorEvent = SessionRef & { error: IpcError; recoverable: boolean };
 export type DriveProgressEvent = MeetingRef & {
-  uploadId: Id; file: UploadFile; phase: UploadPhase; acknowledgedBytes: number; totalBytes: number;
+  uploadId: Id; file: UploadFile; phase: UploadPhase; acknowledgedBytes: number; uploadedBytes: number; totalBytes: number; percent: number;
 };
 export type MeetLiteEvents = {
   "recording:wasapi-level": WasapiLevelEvent;
   "recording:error": RecordingErrorEvent;
   "drive:upload-progress": DriveProgressEvent;
+  "drive:sync-status": MeetingRef & { status: SyncStatus };
+  "drive:download-progress": MeetingRef & { downloadedBytes: number; totalBytes: number; percent: number };
   "auth:state-changed": AuthState;
 };

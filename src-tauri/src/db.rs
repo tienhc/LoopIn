@@ -1,4 +1,5 @@
 pub(crate) mod media;
+pub(crate) mod phase5;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ const VISIBLE: &str = "NOT EXISTS (
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/001_initial.sql"),
     include_str!("../migrations/002_foundation.sql"),
+    include_str!("../migrations/003_drive.sql"),
 ];
 
 #[derive(Clone)]
@@ -90,6 +92,7 @@ impl Database {
         )?;
         tx.commit()?;
         media::retry_cleanup(&mut connection, &recordings)?;
+        media::clean_interrupted_downloads(&recordings);
 
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -604,7 +607,7 @@ fn children<T>(
     Ok(rows)
 }
 
-fn snapshot(db: &Connection, recordings: &Path, key: &str) -> Result<Meeting> {
+pub(crate) fn snapshot(db: &Connection, recordings: &Path, key: &str) -> Result<Meeting> {
     let (card, path, mime, notes_markdown, ai_summary, last_synced_at) = db
         .query_row(
             &format!(

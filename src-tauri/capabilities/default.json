@@ -32,6 +32,17 @@
     "allow-resume-wasapi-recording",
     "allow-stop-wasapi-recording",
     "allow-set-wasapi-gains",
-    "allow-import-audio-file"
+    "allow-import-audio-file",
+    "allow-google-login",
+    "allow-google-logout",
+    "allow-google-get-auth-state",
+    "allow-drive-sync-meeting",
+    "allow-drive-pull-meetings",
+    "allow-save-api-key",
+    "allow-has-api-key",
+    "allow-delete-api-key",
+    "allow-transcribe-meeting-whisper",
+    "allow-generate-meeting-summary",
+    "allow-export-meeting-file"
   ]
 }

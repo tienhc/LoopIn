@@ -9,6 +9,10 @@ import { RecorderBar } from "./components/RecorderBar";
 import { Sidebar } from "./components/Sidebar";
 import { TranscriptPanel } from "./components/TranscriptPanel";
 import { VideoPreview } from "./components/VideoPreview";
+import { AiMinutesPanel } from "./components/AiMinutesPanel";
+import { DriveControls } from "./components/DriveControls";
+import { ExportControls } from "./components/ExportControls";
+import { SettingsModal } from "./components/SettingsModal";
 import { useTranslation } from "./i18n";
 import { flushDrafts } from "./lib/useDraft";
 import { recorderService, useRecorder } from "./services/recorderService";
@@ -24,6 +28,8 @@ export function App() {
   const { settings, load } = useSettingsStore();
   const { refresh, selected, selectedId, selectionError, select, createMeeting, deleteMeeting } = useMeetingStore();
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [retrying, setRetrying] = useState(false);
   const recovery = useRecorder((state) => state.recovery);
@@ -67,17 +73,19 @@ export function App() {
   }, [language, settings?.theme, t.common.appName]);
 
   async function openCreate() {
+    if (exporting) return;
     if (await flushDrafts() && useRecorder.getState().status === "idle") {
       setDialog({ kind: "create", id: crypto.randomUUID() });
     }
   }
 
   async function openMeeting(id: Id) {
-    if (selectedId === id || useRecorder.getState().status !== "idle") return;
+    if (exporting || selectedId === id || useRecorder.getState().status !== "idle") return;
     if (await flushDrafts() && useRecorder.getState().status === "idle") await select(id);
   }
 
   async function confirmDelete(meeting: MeetingCard) {
+    if (exporting) return;
     if (await flushDrafts() && useRecorder.getState().status === "idle") setDialog({ kind: "delete", meeting });
   }
 
@@ -99,12 +107,13 @@ export function App() {
         <div className="brand"><span className="brand-mark"><AudioLines size={20} aria-hidden="true" /></span>{t.common.appName}</div>
         <div className="header-location"><FileText size={16} aria-hidden="true" />{t.workspace.selectedTitle}</div>
       </header>
-      <Sidebar locked={locked} onSelect={(id) => void openMeeting(id)}
-        onCreate={() => void openCreate()} onDelete={(meeting) => void confirmDelete(meeting)} />
+      <Sidebar locked={locked || exporting} onSelect={(id) => void openMeeting(id)}
+        onCreate={() => void openCreate()} onDelete={(meeting) => void confirmDelete(meeting)}
+        onSettings={() => { if (!exporting) setSettingsOpen(true); }} />
       <main className="workspace">
         {(startupError || recovery.some((entry) => entry.status !== "discarded_empty" &&
           !dismissed.includes(entry.sessionId + entry.status))) &&
-          <div className="recovery-notices">
+          <div className="recovery-notices no-print">
             {startupError && <div className="workspace-hint recorder-warning" role="status">
               {formatIpcError(startupError, t, language)}
               <button type="button" className="tool-button" disabled={retrying || locked} onClick={() => void retryRecovery()}>{t.recorder.retryRecovery}</button>
@@ -121,13 +130,18 @@ export function App() {
           </div>}
         {selected ? (
           <article className="workspace-content meeting-workspace" key={selected.card.id}>
-            <RecorderBar meeting={selected} />
-            <VideoPreview />
-            <MediaPlayer meeting={selected} />
-            <div className="workspace-panes">
-              <NoteEditor meeting={selected} />
-              <TranscriptPanel meeting={selected} />
+            <div className="no-print meeting-screen">
+              <RecorderBar meeting={selected} />
+              <DriveControls meeting={selected.card} locked={locked} />
+              <VideoPreview />
+              <MediaPlayer meeting={selected} />
+              <div className="workspace-panes">
+                <NoteEditor meeting={selected} />
+                <TranscriptPanel meeting={selected} />
+              </div>
+              <AiMinutesPanel meeting={selected} locked={locked} />
             </div>
+            <ExportControls meeting={selected} locked={locked} onPending={setExporting} />
           </article>
         ) : (
           <div className="empty-workspace">
@@ -159,6 +173,7 @@ export function App() {
         <MeetingDialog title={t.sidebar.deleteTitle} meetingTitle={dialog.meeting.title}
           onClose={() => setDialog(null)} onConfirm={() => deleteMeeting(dialog.meeting.id)} />
       )}
+      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { CalendarDays, Clock3, HardDrive, Moon, Plus, Search, Sun, Trash2, X } from "lucide-react";
+import { CalendarDays, Clock3, HardDrive, Moon, Plus, Search, Settings, Sun, Trash2, X } from "lucide-react";
 import { useTranslation } from "../i18n";
 import { formatIpcError } from "../services/tauriApi";
 import { useMeetingStore } from "../store/useMeetingStore";
@@ -8,15 +8,18 @@ import { useSettingsStore } from "../store/useSettingsStore";
 import type { MeetingCard } from "../types/meeting";
 import { formatDuration } from "../lib/format";
 import { LanguageSwitcher } from "./LanguageSwitcher";
+import { GoogleAuthButton } from "./GoogleAuthButton";
+import { DriveBadge } from "./DriveControls";
 
 interface Props {
   locked: boolean;
   onSelect: (id: string) => void;
   onCreate: () => void;
   onDelete: (meeting: MeetingCard) => void;
+  onSettings: () => void;
 }
 
-export function Sidebar({ locked, onSelect, onCreate, onDelete }: Props) {
+export function Sidebar({ locked, onSelect, onCreate, onDelete, onSettings }: Props) {
   const { t, language } = useTranslation();
   const library = useMeetingStore();
   const settings = useSettingsStore();
@@ -84,9 +87,7 @@ export function Sidebar({ locked, onSelect, onCreate, onDelete }: Props) {
                     <span><Clock3 size={13} aria-hidden="true" />{formatDuration(meeting.durationMs, language)}</span>
                   </span>
                   <span className="meeting-meta">
-                    <span className="status-badge" data-status={meeting.syncStatus}>
-                      <i aria-hidden="true" />{t.driveSync[meeting.syncStatus]}
-                    </span>
+                    <DriveBadge meeting={meeting} />
                     {field && <span>{t.searchFields[field]}</span>}
                   </span>
                 </button>
@@ -114,6 +115,7 @@ export function Sidebar({ locked, onSelect, onCreate, onDelete }: Props) {
         )}
       </section>
       <footer className="sidebar-footer">
+        <GoogleAuthButton locked={locked} />
         {settings.error && (
           <div className="grid gap-2">
             <p className="error-text" role="alert">{formatIpcError(settings.error, t, language)}</p>
@@ -123,6 +125,8 @@ export function Sidebar({ locked, onSelect, onCreate, onDelete }: Props) {
         )}
         <div className="flex items-center justify-between gap-3">
           <LanguageSwitcher />
+          <button type="button" className="icon-button" aria-label={t.settings.title} title={t.settings.title}
+            disabled={!settings.settings} onClick={onSettings}><Settings size={17} aria-hidden="true" /></button>
           <button type="button" className="icon-button theme-button"
             aria-label={theme === "dark" ? t.settings.enableLight : t.settings.enableDark}
             title={theme === "dark" ? t.settings.enableLight : t.settings.enableDark}

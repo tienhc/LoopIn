@@ -202,6 +202,7 @@ export const ja = {
     "print": "印刷"
   },
   "errors": {
+    "google_setup_required": "Google ログインには Desktop OAuth のクライアント ID とシークレットが必要です。MeetLite のセットアップ手順を参照してください。",
     "invalid_input": "入力内容に誤りがあります。",
     "not_found": "指定された項目が見つかりません。",
     "conflict": "データが変更されました。読み込み直して再試行してください。",

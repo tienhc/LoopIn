@@ -23,6 +23,7 @@ pub fn initialize(db: &Connection) -> Result<()> {
         ("whisper_language", json(&WhisperLanguage::Auto)?),
         ("summary_language", json(&SummaryLanguage::MatchUi)?),
         ("summary_endpoint", json(&Option::<SummaryEndpoint>::None)?),
+        ("summary_model", json(&Option::<String>::None)?),
     ] {
         db.execute(
             "INSERT INTO app_settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
@@ -79,6 +80,7 @@ impl Database {
             whisper_language: read(db, "app_settings", "whisper_language")?,
             summary_language: read(db, "app_settings", "summary_language")?,
             summary_endpoint,
+            summary_model: read(db, "app_settings", "summary_model")?,
             ai_provider: read(db, "provider_settings", "ai_provider")?,
             whisper_provider: read(db, "provider_settings", "whisper_provider")?,
         })
@@ -106,6 +108,15 @@ impl Database {
             }
             SettingInput::AiProvider { value } => {
                 write(&tx, "provider_settings", "ai_provider", &value)?
+            }
+            SettingInput::SummaryModel { value } => {
+                if let Some(model) = &value {
+                    text_len(model, 1, 256)?;
+                    if model.trim() != model || model.chars().any(char::is_control) {
+                        return Err(ErrorKey::InvalidInput.into());
+                    }
+                }
+                write(&tx, "app_settings", "summary_model", &value)?;
             }
             SettingInput::WhisperProvider { value } => {
                 write(&tx, "provider_settings", "whisper_provider", &value)?

@@ -202,6 +202,7 @@ export const en = {
     "print": "Print"
   },
   "errors": {
+    "google_setup_required": "Google sign-in needs a Desktop OAuth client ID and secret. See the MeetLite setup instructions.",
     "invalid_input": "Some of the information entered is invalid.",
     "not_found": "The requested item could not be found.",
     "conflict": "The data changed. Reload it and try again.",

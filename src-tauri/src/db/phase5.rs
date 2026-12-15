@@ -1,0 +1,129 @@
+use super::*;
+
+pub fn insert_segment(db: &Connection, segment: &TranscriptSegment) -> Result<()> {
+    id(&segment.id)?;
+    ms(segment.end_ms)?;
+    if segment.start_ms > segment.end_ms {
+        return Err(ErrorKey::InvalidInput.into());
+    }
+    text_len(&segment.text, 1, 16384)?;
+    db.execute(
+        "INSERT INTO transcript_segments VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            segment.id,
+            segment.meeting_id,
+            segment.start_ms as i64,
+            segment.end_ms as i64,
+            segment.text,
+            enum_text(segment.source),
+            enum_text(segment.language)
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn insert_action(db: &Connection, action: &ActionItem) -> Result<()> {
+    id(&action.id)?;
+    text_len(&action.text, 1, 4096)?;
+    optional_text(action.assignee.as_deref(), 256)?;
+    date(action.due_date.as_deref())?;
+    db.execute(
+        "INSERT INTO action_items VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            action.id,
+            action.meeting_id,
+            action.text,
+            action.assignee,
+            action.due_date,
+            action.completed,
+            action.sort_order
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn validate_summary(summary: &AiSummary) -> Result<()> {
+    text_len(summary.executive_summary.trim(), 1, 32768)?;
+    if summary.key_decisions.len() > 100 {
+        return Err(ErrorKey::InvalidInput.into());
+    }
+    for decision in &summary.key_decisions {
+        text_len(decision.trim(), 1, 4096)?;
+    }
+    Ok(())
+}
+
+pub fn replace_whisper(
+    db: &mut Connection,
+    recordings: &Path,
+    original: Meeting,
+    segments: Vec<TranscriptSegment>,
+) -> Result<Vec<TranscriptSegment>> {
+    let key = original.card.id;
+    let tx = db.transaction()?;
+    if snapshot(&tx, recordings, &key)?.media != original.media {
+        return Err(ErrorKey::Conflict.into());
+    }
+    tx.execute(
+        "DELETE FROM transcript_segments WHERE meeting_id=?1 AND source='whisper'",
+        [&key],
+    )?;
+    for segment in &segments {
+        insert_segment(&tx, segment)?;
+    }
+    touch(&tx, &key)?;
+    tx.commit()?;
+    Ok(segments)
+}
+
+pub fn save_summary(
+    db: &mut Connection,
+    recordings: &Path,
+    original: Meeting,
+    summary: AiSummary,
+    mut actions: Vec<ActionItem>,
+) -> Result<Meeting> {
+    let key = &original.card.id;
+    let tx = db.transaction()?;
+    if snapshot(&tx, recordings, key)?.card.updated_at != original.card.updated_at {
+        return Err(ErrorKey::Conflict.into());
+    }
+    validate_summary(&summary)?;
+    let normalize = |text: &str| {
+        use unicode_normalization::UnicodeNormalization;
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+            .nfc()
+            .collect::<String>()
+    };
+    let compare = |item: &ActionItem| {
+        (
+            normalize(&item.text),
+            item.assignee.as_deref().map(normalize),
+            item.due_date.clone(),
+        )
+    };
+    let mut seen: HashSet<_> = original.action_items.iter().map(compare).collect();
+    let mut order = original
+        .action_items
+        .last()
+        .map_or(0, |item| item.sort_order.saturating_add(1));
+    for action in &mut actions {
+        if !seen.insert(compare(action)) {
+            continue;
+        }
+        action.sort_order = order;
+        insert_action(&tx, action)?;
+        order = order.saturating_add(1);
+    }
+    tx.execute(
+        "UPDATE meetings SET ai_summary_json=?2 WHERE id=?1",
+        params![key, json(&summary)?],
+    )?;
+    touch(&tx, key)?;
+    let meeting = snapshot(&tx, recordings, key)?;
+    tx.commit()?;
+    Ok(meeting)
+}

@@ -202,6 +202,7 @@ export const vi = {
     "print": "In"
   },
   "errors": {
+    "google_setup_required": "Để đăng nhập Google, cần mã và khóa bí mật của ứng dụng OAuth Desktop. Xem hướng dẫn thiết lập MeetLite.",
     "invalid_input": "Thông tin đã nhập không hợp lệ.",
     "not_found": "Không tìm thấy nội dung yêu cầu.",
     "conflict": "Dữ liệu đã thay đổi. Hãy tải lại và thử lại.",

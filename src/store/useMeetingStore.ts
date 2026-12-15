@@ -22,6 +22,7 @@ interface MeetingState {
   refresh: () => Promise<void>;
   loadMore: () => Promise<void>;
   select: (id: Id) => Promise<void>;
+  reloadSelected: () => Promise<void>;
   createMeeting: (input: CreateMeetingInput) => Promise<void>;
   deleteMeeting: (id: Id) => Promise<void>;
   applyChange: (change: MeetingChange, meeting: Meeting) => void;
@@ -87,6 +88,16 @@ export const useMeetingStore = create<MeetingState>((set, get) => {
         if (generation === detailGeneration) set({ selectionError: normalizeIpcError(error) });
       }
     },
+    async reloadSelected() {
+      const original = get().selected;
+      if (!original) return;
+      const generation = detailGeneration;
+      const selected = await tauriApi.get_meeting({ meetingId: original.card.id }).catch(() => null);
+      const current = get().selected;
+      if (selected && current && detailGeneration === generation && selected.card.updatedAt >= current.card.updatedAt) {
+        set({ selected });
+      }
+    },
     async createMeeting(input) {
       const selected = await tauriApi.create_meeting(input);
       ++detailGeneration;
@@ -104,11 +115,11 @@ export const useMeetingStore = create<MeetingState>((set, get) => {
     applyChange(change, meeting) {
       const selected = get().selected;
       if (selected?.card.id !== meeting.card.id) return;
-      const card = { ...selected.card, updatedAt: Math.max(selected.card.updatedAt, meeting.card.updatedAt) };
+      const card = { ...selected.card, syncStatus: meeting.card.syncStatus, updatedAt: Math.max(selected.card.updatedAt, meeting.card.updatedAt) };
       if (change.field === "title") card.title = meeting.card.title;
       if (change.field === "tags") card.tags = meeting.card.tags;
       if (change.field === "spoken_language") card.spokenLanguage = meeting.card.spokenLanguage;
-      set({ selected: {
+      set({ items: get().items.map((item) => item.meeting.id === card.id ? { ...item, meeting: card } : item), selected: {
         ...selected, card,
         notesMarkdown: change.field === "notes_markdown" ? meeting.notesMarkdown : selected.notesMarkdown,
       } });
@@ -118,6 +129,7 @@ export const useMeetingStore = create<MeetingState>((set, get) => {
       if (selected?.card.id === meeting.id) {
         set({ selected: { ...selected, media, card: {
           ...selected.card, durationMs: meeting.durationMs, recordingMode: meeting.recordingMode,
+          syncStatus: meeting.syncStatus,
           updatedAt: Math.max(selected.card.updatedAt, meeting.updatedAt),
         } } });
       }
@@ -138,6 +150,8 @@ export const useMeetingStore = create<MeetingState>((set, get) => {
       if (bookmark) bookmarks.push(bookmark);
       bookmarks.sort((a, b) => a.timestampMs - b.timestampMs || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
       set({ selected: { ...selected, bookmarks } });
+      void get().reloadSelected();
+      void get().refresh();
     },
   };
 });

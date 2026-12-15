@@ -24,6 +24,19 @@ pub enum ErrorKey {
     LimitExceeded,
     DiskIo,
     Database,
+    CredentialsUnavailable,
+    GoogleSetupRequired,
+    AuthRequired,
+    ReauthRequired,
+    OAuthFailed,
+    Timeout,
+    KeyMissing,
+    ProviderRejected,
+    InvalidResponse,
+    RateLimited,
+    Network,
+    InvalidRestore,
+    PrintFailed,
     Internal,
 }
 
@@ -51,6 +64,12 @@ impl IpcError {
     pub fn is_not_found(&self) -> bool {
         matches!(self.message_key, ErrorKey::NotFound)
     }
+    pub fn is_network(&self) -> bool {
+        matches!(
+            self.message_key,
+            ErrorKey::Network | ErrorKey::Timeout | ErrorKey::RateLimited
+        )
+    }
     pub fn sequence(expected_sequence: u32) -> Self {
         Self {
             message_key: ErrorKey::OutOfOrder,
@@ -72,7 +91,14 @@ impl From<ErrorKey> for IpcError {
     fn from(message_key: ErrorKey) -> Self {
         Self {
             message_key,
-            retryable: matches!(message_key, ErrorKey::Busy | ErrorKey::DiskIo),
+            retryable: matches!(
+                message_key,
+                ErrorKey::Busy
+                    | ErrorKey::DiskIo
+                    | ErrorKey::Network
+                    | ErrorKey::Timeout
+                    | ErrorKey::RateLimited
+            ),
             details: None,
         }
     }
@@ -115,6 +141,7 @@ wire_enum!(SegmentSource { Live => "live", Whisper => "whisper" });
 wire_enum!(SearchField { Title => "title", Tags => "tags", Notes => "notes", Transcript => "transcript" });
 wire_enum!(AiProvider { Custom => "custom", Openai => "openai", Groq => "groq", Gemini => "gemini" });
 wire_enum!(WhisperProvider { Openai => "openai", Groq => "groq" });
+wire_enum!(ExportFormat { Md => "md", Txt => "txt", Pdf => "pdf" });
 
 impl From<UiLanguage> for SegmentLanguage {
     fn from(language: UiLanguage) -> Self {
@@ -147,6 +174,12 @@ macro_rules! dto {
 }
 
 dto! {
+    GoogleLoginInput { ui_lang: UiLanguage }
+    KeyRef { provider: AiProvider }
+    TranscribeInput { meeting_id: String, provider: WhisperProvider, language: WhisperLanguage }
+    SummaryInput { meeting_id: String, provider: AiProvider, language: SummaryLanguage }
+    ExportInput { meeting_id: String, format: ExportFormat, expected_updated_at: Ms }
+    ExportResult { format: ExportFormat, file_name: String }
     SessionRef { session_id: String }
     StartScreenInput { meeting_id: String, session_id: String, mime: ScreenMime }
     FinalizeScreenInput { session_id: String, chunk_count: u32, active_ms: Ms }
@@ -201,7 +234,7 @@ dto! {
     Settings {
         theme: Theme, ui_language: UiLanguage, spoken_language: SpokenLanguage,
         whisper_language: WhisperLanguage, summary_language: SummaryLanguage,
-        summary_endpoint: Option<SummaryEndpoint>, ai_provider: AiProvider,
+        summary_endpoint: Option<SummaryEndpoint>, summary_model: Option<String>, ai_provider: AiProvider,
         whisper_provider: WhisperProvider,
     }
 }
@@ -239,6 +272,10 @@ pub enum SettingInput {
     },
     AiProvider {
         value: AiProvider,
+    },
+    SummaryModel {
+        #[serde(deserialize_with = "required_nullable")]
+        value: Option<String>,
     },
     WhisperProvider {
         value: WhisperProvider,

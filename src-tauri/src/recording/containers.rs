@@ -487,6 +487,11 @@ pub fn make_seekable_webm(source: &Path, target: &Path, bytes: u64) -> Result<u6
     })
 }
 
+pub fn validate_webm(source: File, bytes: u64, directory: &Path) -> Result<u64> {
+    let output = disk(tempfile::tempfile_in(directory))?;
+    remux(source, output, bytes).map_err(|_| ErrorKey::InvalidRestore.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

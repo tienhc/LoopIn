@@ -1,4 +1,4 @@
-mod containers;
+pub(crate) mod containers;
 #[cfg(windows)]
 mod wasapi;
 

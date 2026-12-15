@@ -1,6 +1,13 @@
+mod ai_client;
+mod cloud;
 mod db;
+mod export;
+mod google_auth;
+mod google_drive;
 mod ipc;
+mod names;
 mod recording;
+mod secrets;
 
 use std::fs::OpenOptions;
 use tauri::Manager;
@@ -117,6 +124,12 @@ fn setup_capture(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 }
 
 pub fn run() -> tauri::Result<()> {
+    #[cfg(debug_assertions)]
+    {
+        let _ = dotenvy::dotenv()
+            .map(|_| ())
+            .or_else(|_| dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../.env")));
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -134,6 +147,9 @@ pub fn run() -> tauri::Result<()> {
             app.manage(lock);
             app.manage(db::Database::open(directory)?);
             app.manage(recording::Recorder::default());
+            app.manage(google_auth::GoogleAuth::default());
+            app.manage(ai_client::AiJobs::default());
+            app.manage(export::ExportGate::default());
             let config = &app.config().app.windows[0];
             let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
                 .on_navigation(trusted_app_url)
@@ -168,6 +184,17 @@ pub fn run() -> tauri::Result<()> {
             recording::stop_wasapi_recording,
             recording::set_wasapi_gains,
             recording::import_audio_file,
+            google_auth::google_login,
+            google_auth::google_logout,
+            google_auth::google_get_auth_state,
+            google_drive::drive_sync_meeting,
+            google_drive::drive_pull_meetings,
+            ai_client::save_api_key,
+            ai_client::has_api_key,
+            ai_client::delete_api_key,
+            ai_client::transcribe_meeting_whisper,
+            ai_client::generate_meeting_summary,
+            export::export_meeting_file,
         ])
         .run(tauri::generate_context!())
 }

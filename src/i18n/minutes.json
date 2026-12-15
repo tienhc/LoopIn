@@ -1,0 +1,50 @@
+{
+  "en": {
+    "date": "Date",
+    "tags": "Tags",
+    "executiveSummary": "Executive summary",
+    "keyDecisions": "Key decisions",
+    "actionItems": "Action items",
+    "assignee": "Assignee",
+    "dueDate": "Due date",
+    "notes": "Markdown notes",
+    "bookmarks": "Bookmarks",
+    "transcript": "Transcript",
+    "md": "Markdown (.md)",
+    "txt": "Plain text (.txt)",
+    "pdf": "PDF (.pdf)",
+    "title": "Export meeting"
+  },
+  "vi": {
+    "date": "Ngày",
+    "tags": "Thẻ",
+    "executiveSummary": "Tóm tắt",
+    "keyDecisions": "Quyết định chính",
+    "actionItems": "Việc cần làm",
+    "assignee": "Người phụ trách",
+    "dueDate": "Hạn hoàn thành",
+    "notes": "Ghi chú Markdown",
+    "bookmarks": "Dấu trang",
+    "transcript": "Bản chép lời",
+    "md": "Markdown (.md)",
+    "txt": "Văn bản thuần (.txt)",
+    "pdf": "PDF (.pdf)",
+    "title": "Xuất biên bản"
+  },
+  "ja": {
+    "date": "日付",
+    "tags": "タグ",
+    "executiveSummary": "要約",
+    "keyDecisions": "主な決定事項",
+    "actionItems": "アクション項目",
+    "assignee": "担当者",
+    "dueDate": "期限",
+    "notes": "Markdown ノート",
+    "bookmarks": "ブックマーク",
+    "transcript": "文字起こし",
+    "md": "Markdown（.md）",
+    "txt": "プレーンテキスト（.txt）",
+    "pdf": "PDF（.pdf）",
+    "title": "議事録のエクスポート"
+  }
+}

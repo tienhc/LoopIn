@@ -33,15 +33,15 @@ In the Rust column `S` means `State<'_, AppState>`, `W` means `WebviewWindow` an
 | `set_wasapi_gains(s: S, input: WasapiGains) -> R<()>` | `set_wasapi_gains(input: WasapiGains): Promise<null>` | Set the microphone and system gain from 0 to 1. Zero mutes the source. |
 | `stop_wasapi_recording(s: S, input: SessionRef) -> R<SavedRecording>` | `stop_wasapi_recording(input: SessionRef): Promise<SavedRecording>` | Stop streams, drain committed worker state, finalize WAV and attach. Replays return the existing attachment. |
 | `import_audio_file(s: S, window: W, input: MeetingRef) -> R<SavedRecording>` | `import_audio_file(input: MeetingRef): Promise<SavedRecording>` | Rust opens a native picker, verifies selected media, stages a copy, and attaches. Dialog dismissal returns `cancelled`. |
-| `google_login(s: S) -> R<AuthState>` | `google_login(): Promise<AuthState>` | Wait for external browser flow and credential verification. Reject concurrent attempts as `busy`. |
-| `google_logout(s: S) -> R<AuthState>` | `google_logout(): Promise<AuthState>` | Cancel pending sign-in or active Drive work before clearing credentials. Missing credentials count as cleared. Return signed-out state when local removal succeeds. |
+| `google_login(window: W, input: GoogleLoginInput) -> R<AuthState>` | `googleLogin(uiLang: UiLanguage): Promise<AuthState>` | Wait for external browser flow and credential verification. Reject concurrent Google operations as `busy`. |
+| `google_logout(window: W) -> R<AuthState>` | `googleLogout(): Promise<AuthState>` | Clear local credentials and attempt revocation. Missing credentials count as cleared. Concurrent Google operations return `busy`. |
 | `google_get_auth_state(s: S) -> R<AuthState>` | `google_get_auth_state(): Promise<AuthState>` | Read local identity and credential availability without waiting for network requests. |
-| `drive_sync_meeting(s: S, input: MeetingRef) -> R<DriveSyncResult>` | `drive_sync_meeting(input: MeetingRef): Promise<DriveSyncResult>` | Upload snapshot under the active account. Return resulting state, including `local_only` if edits occurred during upload. |
+| `drive_sync_meeting(s: S, input: MeetingRef) -> R<DriveSyncResult>` | `driveSync(input: MeetingRef): Promise<DriveSyncResult>` | Upload a snapshot under the active account. Edits during sync retain `local_only` and return `conflict`. |
 | `drive_pull_meetings(s: S) -> R<DrivePullResult>` | `drive_pull_meetings(): Promise<DrivePullResult>` | Pull app-owned absent meeting IDs and report per-item failures. Top-level authorization, listing or transport failure rejects. |
-| `save_api_key(s: S, input: SaveApiKeyInput) -> R<()>` | `save_api_key(input: SaveApiKeyInput): Promise<null>` | Write or replace one credential. Summary keys require a configured endpoint and are bound to its origin. Clear the frontend input after settlement. |
-| `has_api_key(s: S, input: KeyRef) -> R<bool>` | `has_api_key(input: KeyRef): Promise<boolean>` | Return whether the slot is usable, checking the current endpoint origin for a summary key. A credential backend failure rejects. |
+| `save_api_key(s: S, input: SaveApiKeyInput) -> R<()>` | `saveApiKey(input: SaveApiKeyInput): Promise<null>` | Write or replace one provider credential. A custom key requires a configured endpoint and is bound to its origin. |
+| `has_api_key(s: S, input: KeyRef) -> R<bool>` | `hasApiKey(input: KeyRef): Promise<boolean>` | Return whether the provider credential is usable, checking the current origin for a custom key. A credential backend failure rejects. |
 | `delete_api_key(s: S, input: KeyRef) -> R<()>` | `delete_api_key(input: KeyRef): Promise<null>` | Delete a credential. An absent entry is a successful replay. |
-| `transcribe_meeting_whisper(s: S, input: TranscribeInput) -> R<TranscriptSegment[]>` | `transcribe_meeting_whisper(input: TranscribeInput): Promise<TranscriptSegment[]>` | With explicit user action, stream saved audio to the selected provider. Replace the Whisper segments atomically after all parts succeed. Preserve live segments. Return the new Whisper set ordered by start, end and ID. |
+| `transcribe_meeting_whisper(s: S, input: TranscribeInput) -> R<TranscriptSegment[]>` | `transcribe(input: TranscribeInput): Promise<TranscriptSegment[]>` | With explicit user action, stream a saved recording up to 25 MB to the selected provider. Atomically replace Whisper segments and preserve live segments. |
 | `generate_meeting_summary(s: S, input: SummaryInput) -> R<Meeting>` | `generate_meeting_summary(input: SummaryInput): Promise<Meeting>` | Snapshot notes and transcript, resolve output language and validate structured output. Append generated action items with new UUIDs and sort orders after existing items. Commit summary and new items together only if the meeting revision is unchanged. |
 | `export_meeting_file(s: S, window: W, input: ExportInput) -> R<ExportResult>` | `export_meeting_file(input: ExportInput): Promise<ExportResult>` | Save dialog for MD, TXT or PDF. Render the prepared print view for PDF. Return actual saved basename and format after publish. |
 
@@ -124,7 +124,7 @@ struct SummaryEndpoint { base_url: String, model: String }
 struct Settings {
     theme: Theme, ui_language: UiLanguage, spoken_language: SpokenLanguage,
     whisper_language: WhisperLanguage, summary_language: SummaryLanguage,
-    summary_endpoint: Option<SummaryEndpoint>, ai_provider: AiProvider,
+    summary_endpoint: Option<SummaryEndpoint>, summary_model: Option<String>, ai_provider: AiProvider,
     whisper_provider: WhisperProvider,
 }
 // tag = "key"
@@ -133,6 +133,7 @@ enum SettingInput {
     SpokenLanguage { value: SpokenLanguage }, WhisperLanguage { value: WhisperLanguage },
     SummaryLanguage { value: SummaryLanguage }, SummaryEndpoint { value: Option<SummaryEndpoint> },
     AiProvider { value: AiProvider }, WhisperProvider { value: WhisperProvider },
+    SummaryModel { value: Option<String> },
 }
 struct SessionRef { session_id: Id }
 struct StartScreenInput { meeting_id: Id, session_id: Id, mime: ScreenMime }
@@ -151,21 +152,23 @@ enum RecoveryEntry {
 }
 // tag = "status"
 enum AuthState {
-    SignedOut {}, SigningIn {}, SignedIn { email: String }, ReauthRequired {},
+    SignedOut { reason: Option<AuthReason> }, SigningIn {},
+    SignedIn { email: String, name: Option<String>, picture: Option<String> },
 }
+enum AuthReason { SessionExpired }
+struct GoogleLoginInput { ui_lang: UiLanguage }
 struct DriveSyncResult { meeting_id: Id, status: SyncStatus, last_synced_at: Ms }
 struct DrivePullFailure { drive_folder_id: String, error: IpcError }
 struct DrivePullResult { restored_meeting_ids: Vec<Id>, skipped_count: u32, failures: Vec<DrivePullFailure> }
-enum KeySlot { OpenaiWhisper, GroqWhisper, Summary }
-struct KeyRef { slot: KeySlot }
-struct SaveApiKeyInput { slot: KeySlot, secret: String }
+struct KeyRef { provider: AiProvider }
+struct SaveApiKeyInput { provider: AiProvider, key: String }
 struct TranscribeInput { meeting_id: Id, provider: WhisperProvider, language: WhisperLanguage }
-struct SummaryInput { meeting_id: Id, language: SummaryLanguage }
+struct SummaryInput { meeting_id: Id, provider: AiProvider, language: SummaryLanguage }
 struct ExportInput { meeting_id: Id, format: ExportFormat, expected_updated_at: Ms }
 struct ExportResult { format: ExportFormat, file_name: String }
 ```
 
-For `ScreenMime::VideoWebm` and `MediaMime` use the exact MIME spellings below via Serde renames. Use `Openai` and `OpenaiWhisper` to produce `openai` and `openai_whisper`. Transport filenames are data. The native picker owns the actual destination. `expectedUpdatedAt` is the rendered snapshot revision. Recheck it after the Save Dialog and before exporting, and return `conflict` if it changed.
+For `ScreenMime::VideoWebm` and `MediaMime` use the exact MIME spellings below via Serde renames. Transport filenames are data. The native picker owns the actual destination. `expectedUpdatedAt` is the rendered snapshot revision. Recheck it after the Save Dialog and before publishing, and return `conflict` if it changed.
 
 ## TypeScript DTOs
 
@@ -236,7 +239,7 @@ type SummaryEndpoint = { baseUrl: string; model: string };
 type Settings = {
   theme: Theme; uiLanguage: UiLanguage; spokenLanguage: SpokenLanguage;
   whisperLanguage: WhisperLanguage; summaryLanguage: SummaryLanguage;
-  summaryEndpoint: SummaryEndpoint | null;
+  summaryEndpoint: SummaryEndpoint | null; summaryModel: string | null;
   aiProvider: AiProvider; whisperProvider: WhisperProvider;
 };
 type SettingInput =
@@ -246,6 +249,7 @@ type SettingInput =
   | { key: "whisper_language"; value: WhisperLanguage }
   | { key: "summary_language"; value: SummaryLanguage }
   | { key: "summary_endpoint"; value: SummaryEndpoint | null }
+  | { key: "summary_model"; value: string | null }
   | { key: "ai_provider"; value: AiProvider }
   | { key: "whisper_provider"; value: WhisperProvider };
 type SessionRef = { sessionId: Id };
@@ -263,18 +267,17 @@ type RecoveryEntry =
   | (SessionRef & MeetingRef & { status: "discarded_empty" })
   | (SessionRef & MeetingRef & { status: "failed"; error: IpcError });
 type AuthState =
-  | { status: "signed_out" }
+  | { status: "signed_out"; reason: "session_expired" | null }
   | { status: "signing_in" }
-  | { status: "signed_in"; email: string }
-  | { status: "reauth_required" };
+  | { status: "signed_in"; email: string; name: string | null; picture: string | null };
+type GoogleLoginInput = { uiLang: UiLanguage };
 type DriveSyncResult = MeetingRef & { status: SyncStatus; lastSyncedAt: Ms };
 type DrivePullFailure = { driveFolderId: string; error: IpcError };
 type DrivePullResult = { restoredMeetingIds: Id[]; skippedCount: number; failures: DrivePullFailure[] };
-type KeySlot = "openai_whisper" | "groq_whisper" | "summary";
-type KeyRef = { slot: KeySlot };
-type SaveApiKeyInput = KeyRef & { secret: string };
+type KeyRef = { provider: AiProvider };
+type SaveApiKeyInput = KeyRef & { key: string };
 type TranscribeInput = MeetingRef & { provider: WhisperProvider; language: WhisperLanguage };
-type SummaryInput = MeetingRef & { language: SummaryLanguage };
+type SummaryInput = MeetingRef & { provider: AiProvider; language: SummaryLanguage };
 type ExportInput = MeetingRef & { format: ExportFormat; expectedUpdatedAt: Ms };
 type ExportResult = { format: ExportFormat; fileName: string };
 ```
@@ -288,7 +291,7 @@ enum ErrorKey {
     InvalidInput, NotFound, Conflict, Busy, Cancelled, PermissionDenied,
     UnsupportedMedia, CaptureUnavailable, CaptureDegraded, CaptureInterrupted,
     EmptyRecording, OutOfOrder, LimitExceeded, DiskIo, Database,
-    CredentialsUnavailable, AuthRequired, ReauthRequired, OAuthFailed, Timeout,
+    CredentialsUnavailable, GoogleSetupRequired, AuthRequired, ReauthRequired, OAuthFailed, Timeout,
     KeyMissing, ProviderRejected, InvalidResponse, RateLimited, Network,
     InvalidRestore, PrintFailed, Internal,
 }
@@ -301,7 +304,7 @@ struct WasapiLevelEvent {
 struct RecordingErrorEvent { session_id: Id, error: IpcError, recoverable: bool }
 struct DriveProgressEvent {
     meeting_id: Id, upload_id: Id, file: UploadFile, phase: UploadPhase,
-    acknowledged_bytes: u64, total_bytes: u64,
+    acknowledged_bytes: u64, uploaded_bytes: u64, total_bytes: u64, percent: u64,
 }
 ```
 
@@ -310,7 +313,7 @@ type ErrorKey =
   | "invalid_input" | "not_found" | "conflict" | "busy" | "cancelled" | "permission_denied"
   | "unsupported_media" | "capture_unavailable" | "capture_degraded" | "capture_interrupted"
   | "empty_recording" | "out_of_order" | "limit_exceeded" | "disk_io" | "database"
-  | "credentials_unavailable" | "auth_required" | "reauth_required" | "oauth_failed" | "timeout"
+  | "credentials_unavailable" | "google_setup_required" | "auth_required" | "reauth_required" | "oauth_failed" | "timeout"
   | "key_missing" | "provider_rejected" | "invalid_response" | "rate_limited" | "network"
   | "invalid_restore" | "print_failed" | "internal";
 type ErrorDetails = { kind: "sequence"; expectedSequence: number } | { kind: "limit"; max: number };
@@ -320,12 +323,15 @@ type WasapiLevelEvent = SessionRef & {
 };
 type RecordingErrorEvent = SessionRef & { error: IpcError; recoverable: boolean };
 type DriveProgressEvent = MeetingRef & {
-  uploadId: Id; file: UploadFile; phase: UploadPhase; acknowledgedBytes: number; totalBytes: number;
+  uploadId: Id; file: UploadFile; phase: UploadPhase; acknowledgedBytes: number;
+  uploadedBytes: number; totalBytes: number; percent: number;
 };
 type MeetLiteEvents = {
   "recording:wasapi-level": WasapiLevelEvent;
   "recording:error": RecordingErrorEvent;
   "drive:upload-progress": DriveProgressEvent;
+  "drive:sync-status": MeetingRef & { status: SyncStatus };
+  "drive:download-progress": MeetingRef & { downloadedBytes: number; totalBytes: number; percent: number };
   "auth:state-changed": AuthState;
 };
 ```
@@ -335,6 +341,8 @@ type MeetLiteEvents = {
 | `recording:wasapi-level` | Approximately 15 Hz while recording. Normalized finite RMS 0–1 for the preceding output window, null for each unavailable source. |
 | `recording:error` | On capture degradation or backend failure. `recoverable` indicates an active surviving source or a retained on-disk prefix. A `capture_degraded` event with a surviving source keeps recording. Other fatal errors stop admission and trigger prefix recovery. |
 | `drive:upload-progress` | Emit on initial session, acknowledged progress, completion or failure. One ID per file session. Reset to zero with a new ID on session restart. |
+| `drive:sync-status` | Meeting sync state transition. |
+| `drive:download-progress` | Verified byte count as a restore download progresses. |
 | `auth:state-changed` | Emit on a change in public state, with the complete `AuthState`. Refresh success within the same state needs no event. |
 
 Rust targets `main` only. Subscribe through Tauri v2 `listen<T>` before invoking the initiating command and dispose listeners on unmount. Events are transient. Command results and the database are authoritative. [Tauri v2 events](https://v2.tauri.app/develop/calling-the-frontend/)

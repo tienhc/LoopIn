@@ -23,6 +23,17 @@ fn main() {
         "stop_wasapi_recording",
         "set_wasapi_gains",
         "import_audio_file",
+        "google_login",
+        "google_logout",
+        "google_get_auth_state",
+        "drive_sync_meeting",
+        "drive_pull_meetings",
+        "save_api_key",
+        "has_api_key",
+        "delete_api_key",
+        "transcribe_meeting_whisper",
+        "generate_meeting_summary",
+        "export_meeting_file",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to generate MeetLite build metadata");

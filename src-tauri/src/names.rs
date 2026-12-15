@@ -1,0 +1,84 @@
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
+
+pub fn sanitize_folder_name(title: &str) -> String {
+    sanitize_component(title, 80)
+}
+
+pub fn sanitize_component(title: &str, max: usize) -> String {
+    let cleaned: String = title
+        .nfc()
+        .map(|ch| {
+            if ch.is_whitespace() {
+                ' '
+            } else if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut used = 0;
+    let mut output: String = cleaned
+        .graphemes(true)
+        .take_while(|cluster| {
+            used += cluster.encode_utf16().count();
+            used <= max.saturating_sub(1)
+        })
+        .collect();
+    output.truncate(output.trim_end_matches([' ', '.']).len());
+    if output.is_empty() {
+        return String::from("meeting");
+    }
+    let stem = output
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|number| {
+            matches!(
+                number,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    if numbered
+        || matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+    {
+        output.insert(0, '_');
+    }
+    output
+}
+
+pub fn meeting_date(created_at: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(created_at as i64)
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_preserve_unicode_and_are_safe_windows_components() {
+        assert_eq!(
+            sanitize_folder_name("  Tie\u{302}\u{301}ng  Việt/会議? "),
+            "Tiếng Việt_会議_"
+        );
+        assert_eq!(sanitize_folder_name("COM¹.txt"), "_COM¹.txt");
+        assert_eq!(sanitize_folder_name(".."), "meeting");
+        let family = "👩‍👩‍👧‍👦";
+        let truncated = sanitize_folder_name(&family.repeat(40));
+        assert!(truncated.encode_utf16().count() <= 80);
+        assert_eq!(truncated, family.repeat(truncated.graphemes(true).count()));
+    }
+}

@@ -7,9 +7,22 @@ import type {
   SearchInput, SearchPage, SettingInput, Settings, TranscriptSegment, UpdateMeetingInput,
   ChunkAck, ChunkHeaders, FinalizeScreenInput, RecordingSession, RecoveryEntry,
   SavedRecording, SessionRef, StartScreenInput, StartWasapiInput, WasapiStarted,
+  AuthState, DriveSyncResult, DrivePullResult, UiLanguage, SaveApiKeyInput, KeyRef,
+  TranscribeInput, SummaryInput, ExportInput, ExportResult,
 } from "../types/meeting";
 
 type Commands = {
+  google_login: [{ uiLang: UiLanguage }, AuthState];
+  google_logout: [undefined, AuthState];
+  google_get_auth_state: [undefined, AuthState];
+  drive_sync_meeting: [MeetingRef, DriveSyncResult];
+  drive_pull_meetings: [undefined, DrivePullResult];
+  save_api_key: [SaveApiKeyInput, null];
+  has_api_key: [KeyRef, boolean];
+  delete_api_key: [KeyRef, null];
+  transcribe_meeting_whisper: [TranscribeInput, TranscriptSegment[]];
+  generate_meeting_summary: [SummaryInput, Meeting];
+  export_meeting_file: [ExportInput, ExportResult];
   list_meetings: [ListInput, MeetingPage];
   get_meeting: [MeetingRef, Meeting];
   create_meeting: [CreateMeetingInput, Meeting];
@@ -72,6 +85,17 @@ async function call<K extends keyof Commands>(command: K, input: Commands[K][0])
 }
 
 export const tauriApi = {
+  googleLogin: (uiLang: UiLanguage) => call("google_login", { uiLang }),
+  googleLogout: () => call("google_logout", undefined),
+  googleAuthState: () => call("google_get_auth_state", undefined),
+  driveSync: (input: MeetingRef) => call("drive_sync_meeting", input),
+  drivePull: () => call("drive_pull_meetings", undefined),
+  saveApiKey: (input: SaveApiKeyInput) => call("save_api_key", input),
+  hasApiKey: (input: KeyRef) => call("has_api_key", input),
+  deleteApiKey: (input: KeyRef) => call("delete_api_key", input),
+  transcribe: (input: TranscribeInput) => call("transcribe_meeting_whisper", input),
+  generateSummary: (input: SummaryInput) => call("generate_meeting_summary", input),
+  exportMeeting: (input: ExportInput) => call("export_meeting_file", input),
   list_meetings: (input: ListInput) => call("list_meetings", input),
   get_meeting: (input: MeetingRef) => call("get_meeting", input),
   create_meeting: (input: CreateMeetingInput) => call("create_meeting", input),
