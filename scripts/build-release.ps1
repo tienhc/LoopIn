@@ -8,8 +8,23 @@ if ($missing) {
 }
 
 $target = 'x86_64-pc-windows-msvc'
+$originalPath = $env:Path
 Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 try {
+    if (-not (Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+        $cargoHome = $env:CARGO_HOME
+        if ([string]::IsNullOrWhiteSpace($cargoHome)) {
+            $cargoHome = Join-Path $env:USERPROFILE '.cargo'
+        }
+        $cargoBin = Join-Path $cargoHome 'bin'
+        $cargoExecutable = Join-Path $cargoBin 'cargo.exe'
+        if (-not (Test-Path -LiteralPath $cargoExecutable -PathType Leaf)) {
+            throw 'Cargo was not found. Install Rust with rustup or add the directory containing cargo.exe to PATH.'
+        }
+        $cargoBin = (Get-Item -LiteralPath $cargoExecutable).DirectoryName
+        $env:Path = "$cargoBin;$originalPath"
+    }
+
     npx.cmd --no-install tsc --noEmit
     if ($LASTEXITCODE -ne 0) { throw "TypeScript check failed (exit $LASTEXITCODE)." }
 
@@ -18,10 +33,10 @@ try {
 
     Push-Location -LiteralPath 'src-tauri'
     try {
-        cargo test
+        cargo.exe test
         if ($LASTEXITCODE -ne 0) { throw "Rust tests failed (exit $LASTEXITCODE)." }
 
-        $metadataJson = cargo metadata --no-deps --format-version 1
+        $metadataJson = cargo.exe metadata --no-deps --format-version 1
         if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed (exit $LASTEXITCODE)." }
         $targetDirectory = ($metadataJson | ConvertFrom-Json).target_directory
         $config = Get-Content -LiteralPath 'tauri.conf.json' -Raw | ConvertFrom-Json
@@ -40,5 +55,6 @@ try {
     Write-Host "File size: $($installer.Length) bytes"
 }
 finally {
+    $env:Path = $originalPath
     Pop-Location
 }
