@@ -1,8 +1,8 @@
-mod media;
+pub(crate) mod media;
 mod settings;
 #[cfg(test)]
 mod tests;
-mod validation;
+pub(crate) mod validation;
 
 use crate::ipc::*;
 use chrono::Utc;
@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/002_foundation.sql"),
 ];
 
+#[derive(Clone)]
 pub struct Database {
     connection: Arc<Mutex<Connection>>,
     recordings: PathBuf,
@@ -108,6 +109,14 @@ impl Database {
         })
         .await
         .map_err(|_| ErrorKey::Internal)?
+    }
+
+    pub fn run_blocking<T>(
+        &self,
+        work: impl FnOnce(&mut Connection, &Path) -> Result<T>,
+    ) -> Result<T> {
+        let mut connection = self.connection.lock().map_err(|_| ErrorKey::Internal)?;
+        work(&mut connection, &self.recordings)
     }
 
     pub fn list_meetings(db: &mut Connection, _: &Path, input: ListInput) -> Result<MeetingPage> {
@@ -486,7 +495,7 @@ fn delete_child(db: &mut Connection, table: &str, input: ChildRef) -> Result<()>
     Ok(())
 }
 
-fn touch(db: &Connection, key: &str) -> Result<()> {
+pub(crate) fn touch(db: &Connection, key: &str) -> Result<()> {
     db.execute(
         "UPDATE meetings SET updated_at = MAX(?2, updated_at + 1), sync_status = 'local_only' WHERE id = ?1",
         params![key, now()],

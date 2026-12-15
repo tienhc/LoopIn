@@ -5,6 +5,8 @@ import type {
   ActionItem, ActionItemInput, Bookmark, BookmarkInput, ChildRef, CreateMeetingInput,
   ErrorKey, IpcError, ListInput, Meeting, MeetingPage, MeetingRef, SaveSegmentsInput,
   SearchInput, SearchPage, SettingInput, Settings, TranscriptSegment, UpdateMeetingInput,
+  ChunkAck, ChunkHeaders, FinalizeScreenInput, RecordingSession, RecoveryEntry,
+  SavedRecording, SessionRef, StartScreenInput, StartWasapiInput, WasapiStarted,
 } from "../types/meeting";
 
 type Commands = {
@@ -21,6 +23,15 @@ type Commands = {
   delete_action_item: [ChildRef, null];
   get_settings: [undefined, Settings];
   set_setting: [SettingInput, Settings];
+  start_recording_session: [StartScreenInput, RecordingSession];
+  finalize_recording_session: [FinalizeScreenInput, SavedRecording];
+  recover_incomplete_recordings: [undefined, RecoveryEntry[]];
+  start_wasapi_recording: [StartWasapiInput, WasapiStarted];
+  pause_wasapi_recording: [SessionRef, RecordingSession];
+  resume_wasapi_recording: [SessionRef, RecordingSession];
+  stop_wasapi_recording: [SessionRef, SavedRecording];
+  set_wasapi_gains: [SessionRef & { mic: number; system: number }, null];
+  import_audio_file: [MeetingRef, SavedRecording];
 };
 
 export function normalizeIpcError(error: unknown): IpcError {
@@ -74,4 +85,24 @@ export const tauriApi = {
   delete_action_item: (input: ChildRef) => call("delete_action_item", input),
   get_settings: () => call("get_settings", undefined),
   set_setting: (input: SettingInput) => call("set_setting", input),
+  startRecordingSession: (input: StartScreenInput) => call("start_recording_session", input),
+  async appendRecordingChunk(bytes: Uint8Array<ArrayBuffer>, input: ChunkHeaders) {
+    try {
+      return await invoke<ChunkAck>("append_recording_chunk", bytes.buffer, { headers: {
+        "x-meetlite-session-id": input.sessionId,
+        "x-meetlite-sequence": String(input.sequence),
+        "x-meetlite-active-ms": String(input.activeMs),
+      } });
+    } catch (error) {
+      throw normalizeIpcError(error);
+    }
+  },
+  finalizeRecordingSession: (input: FinalizeScreenInput) => call("finalize_recording_session", input),
+  recoverIncompleteRecordings: () => call("recover_incomplete_recordings", undefined),
+  startWasapi: (input: StartWasapiInput) => call("start_wasapi_recording", input),
+  pauseWasapi: (input: SessionRef) => call("pause_wasapi_recording", input),
+  resumeWasapi: (input: SessionRef) => call("resume_wasapi_recording", input),
+  stopWasapi: (input: SessionRef) => call("stop_wasapi_recording", input),
+  setWasapiGains: (input: Commands["set_wasapi_gains"][0]) => call("set_wasapi_gains", input),
+  importAudio: (input: MeetingRef) => call("import_audio_file", input),
 };

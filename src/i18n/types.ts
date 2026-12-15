@@ -1,4 +1,4 @@
-import type { ErrorKey, UiLanguage } from "../types/meeting";
+import type { ErrorKey, SpokenLanguage, UiLanguage } from "../types/meeting";
 
 export type { UiLanguage };
 
@@ -60,6 +60,17 @@ export interface TranslationSchema {
     volume: string;
     switchWindow: string;
     activeSource: string;
+    surfaceWindow: string;
+    surfaceMonitor: string;
+    surfaceBrowser: string;
+    surfaceUnknown: string;
+    saving: string;
+    starting: string;
+    recovered: string;
+    recoveryFailed: string;
+    retryRecovery: string;
+    closeCapture: string;
+    closeBusy: string;
   };
   audioWarnings: {
     noSystemAudio: string;
@@ -80,6 +91,10 @@ export interface TranslationSchema {
     insertTimestamp: string;
     timestampShortcut: string;
     saved: string;
+    split: string;
+    tagsHint: string;
+    seekInEditor: string;
+    selectTemplate: string;
   };
   transcript: {
     title: string;
@@ -88,6 +103,7 @@ export interface TranslationSchema {
     processing: string;
     empty: string;
     unavailable: string;
+    consent: string;
   };
   bookmarks: {
     title: string;
@@ -114,6 +130,7 @@ export interface TranslationSchema {
     clientMeeting: string;
     oneOnOne: string;
     projectReview: string;
+    language: string;
   };
   googleAuth: {
     signIn: string;
@@ -174,6 +191,7 @@ export interface TranslationSchema {
     en: string;
     ja: string;
   };
+  spokenLanguageNames: Record<SpokenLanguage, string>;
   export: {
     title: string;
     md: string;

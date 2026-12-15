@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Database commands for the trusted local MeetLite window.",
+  "description": "Meeting and recording commands for the trusted local MeetLite window.",
   "windows": [
     "main"
   ],
@@ -9,6 +9,7 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-destroy",
     "allow-list-meetings",
     "allow-get-meeting",
     "allow-create-meeting",
@@ -21,6 +22,16 @@
     "allow-upsert-action-item",
     "allow-delete-action-item",
     "allow-get-settings",
-    "allow-set-setting"
+    "allow-set-setting",
+    "allow-start-recording-session",
+    "allow-append-recording-chunk",
+    "allow-finalize-recording-session",
+    "allow-recover-incomplete-recordings",
+    "allow-start-wasapi-recording",
+    "allow-pause-wasapi-recording",
+    "allow-resume-wasapi-recording",
+    "allow-stop-wasapi-recording",
+    "allow-set-wasapi-gains",
+    "allow-import-audio-file"
   ]
 }

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn extension(mime: MediaMime) -> &'static str {
+pub(crate) fn extension(mime: MediaMime) -> &'static str {
     match mime {
         MediaMime::VideoWebm | MediaMime::AudioWebm => "webm",
         MediaMime::AudioWav => "wav",
@@ -23,7 +23,7 @@ fn basename(value: &str) -> Option<(&str, &str)> {
     matches!(ext, "webm" | "wav" | "mp3" | "m4a").then_some((name, ext))
 }
 
-fn is_link(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -42,7 +42,7 @@ pub fn checked_root(root: &Path) -> io::Result<PathBuf> {
     root.canonicalize()
 }
 
-fn checked_path(root: &Path, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn checked_path(root: &Path, name: &str) -> io::Result<PathBuf> {
     let root = checked_root(root)?;
     let path = root.join(name);
     let metadata = fs::symlink_metadata(&path)?;

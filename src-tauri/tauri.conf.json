@@ -13,9 +13,11 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "MeetLite",
         "width": 1280,
         "height": 800,
+        "browserAcceleratorKeys": false,
         "minWidth": 960,
         "minHeight": 640
       }

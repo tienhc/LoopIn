@@ -43,21 +43,32 @@ export const vi = {
     "transcript": "Bản chép lời"
   },
   "recorder": {
-    "screen": "Ghi màn hình",
-    "audio": "Chỉ ghi âm",
+    "screen": "Cửa sổ ứng dụng / màn hình",
+    "audio": "Chỉ âm thanh (WASAPI)",
     "importAudio": "Nhập tệp âm thanh",
     "start": "Bắt đầu ghi",
     "pause": "Tạm dừng",
     "resume": "Tiếp tục ghi",
     "stop": "Dừng ghi",
-    "preview": "Xem trước",
+    "preview": "Xem trước trực tiếp",
     "mic": "Micrô",
     "systemAudio": "Âm thanh hệ thống",
     "mute": "Tắt tiếng",
     "unmute": "Bật tiếng",
     "volume": "Âm lượng",
     "switchWindow": "Đổi cửa sổ",
-    "activeSource": "Nguồn đang ghi"
+    "activeSource": "Nguồn đang ghi",
+    "surfaceWindow": "Cửa sổ",
+    "surfaceMonitor": "Màn hình",
+    "surfaceBrowser": "Thẻ trình duyệt",
+    "surfaceUnknown": "Nguồn đã chọn",
+    "saving": "Đang lưu bản ghi…",
+    "starting": "Đang mở nguồn ghi…",
+    "recovered": "Đã khôi phục bản ghi cho {title}.",
+    "recoveryFailed": "Không thể khôi phục một bản ghi chưa hoàn tất.",
+    "retryRecovery": "Thử khôi phục lại",
+    "closeCapture": "Dừng và lưu bản ghi trước khi đóng MeetLite?",
+    "closeBusy": "Chờ thao tác ghi hoàn tất trước khi đóng MeetLite."
   },
   "audioWarnings": {
     "noSystemAudio": "Cửa sổ đã chọn không chia sẻ âm thanh hệ thống. MeetLite vẫn ghi hình và thu tiếng micrô nếu có.",
@@ -77,7 +88,11 @@ export const vi = {
     "checklist": "Danh sách việc cần làm",
     "insertTimestamp": "Chèn mốc thời gian",
     "timestampShortcut": "Chèn mốc thời gian (Ctrl+T)",
-    "saved": "Đã lưu"
+    "saved": "Đã lưu",
+    "split": "Chia đôi",
+    "tagsHint": "Nhập thẻ rồi nhấn Enter",
+    "seekInEditor": "Giữ Ctrl và bấm mốc thời gian để phát từ vị trí đó",
+    "selectTemplate": "Chọn mẫu ghi chú"
   },
   "transcript": {
     "title": "Bản chép lời",
@@ -85,7 +100,8 @@ export const vi = {
     "postMeeting": "Chép lời sau cuộc họp",
     "processing": "Đang chép lời…",
     "empty": "Chưa có bản chép lời.",
-    "unavailable": "Tính năng chép lời trực tiếp không khả dụng. Bạn có thể chép lời từ bản ghi sau cuộc họp."
+    "unavailable": "Không thể chép lời trực tiếp. Hãy dùng Whisper để chép lời sau cuộc họp khi có thể.",
+    "consent": "Tính năng chép lời trực tiếp có thể gửi âm thanh micrô đến dịch vụ nhận dạng giọng nói của hệ thống."
   },
   "bookmarks": {
     "title": "Dấu trang",
@@ -103,7 +119,7 @@ export const vi = {
     "speed": "Tốc độ phát",
     "seek": "Vị trí phát",
     "waveform": "Dạng sóng âm thanh",
-    "unavailable": "Không tìm thấy tệp bản ghi trên thiết bị."
+    "unavailable": "Không tìm thấy tệp bản ghi trên thiết bị.",
   },
   "templates": {
     "title": "Mẫu ghi chú",
@@ -111,7 +127,8 @@ export const vi = {
     "dailyStandup": "Họp nhanh hằng ngày",
     "clientMeeting": "Họp với khách hàng",
     "oneOnOne": "Trao đổi 1:1",
-    "projectReview": "Đánh giá dự án"
+    "projectReview": "Đánh giá dự án",
+    "language": "Ngôn ngữ mẫu"
   },
   "googleAuth": {
     "signIn": "Đăng nhập bằng Google",
@@ -171,6 +188,11 @@ export const vi = {
     "vi": "Tiếng Việt",
     "en": "Tiếng Anh",
     "ja": "Tiếng Nhật"
+  },
+  "spokenLanguageNames": {
+    "vi-VN": "Tiếng Việt",
+    "en-US": "English",
+    "ja-JP": "日本語"
   },
   "export": {
     "title": "Xuất cuộc họp",

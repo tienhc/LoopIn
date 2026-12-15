@@ -43,21 +43,32 @@ export const en = {
     "transcript": "Transcript"
   },
   "recorder": {
-    "screen": "Record screen",
-    "audio": "Record audio only",
+    "screen": "App window / screen",
+    "audio": "Audio only (WASAPI)",
     "importAudio": "Import audio",
     "start": "Start recording",
     "pause": "Pause recording",
     "resume": "Resume recording",
     "stop": "Stop recording",
-    "preview": "Preview",
+    "preview": "Live preview",
     "mic": "Microphone",
     "systemAudio": "System audio",
     "mute": "Mute",
     "unmute": "Unmute",
     "volume": "Volume",
     "switchWindow": "Switch window",
-    "activeSource": "Active source"
+    "activeSource": "Active source",
+    "surfaceWindow": "Window",
+    "surfaceMonitor": "Screen",
+    "surfaceBrowser": "Browser tab",
+    "surfaceUnknown": "Selected source",
+    "saving": "Saving recording…",
+    "starting": "Opening capture…",
+    "recovered": "Recovered recording for {title}.",
+    "recoveryFailed": "A partial recording could not be recovered.",
+    "retryRecovery": "Retry recovery",
+    "closeCapture": "Stop and save the recording before closing MeetLite?",
+    "closeBusy": "Wait for the recording operation to finish before closing MeetLite."
   },
   "audioWarnings": {
     "noSystemAudio": "The selected window is not sharing system audio. Video and any available microphone audio will still be recorded.",
@@ -77,7 +88,11 @@ export const en = {
     "checklist": "Checklist",
     "insertTimestamp": "Insert timestamp",
     "timestampShortcut": "Insert timestamp (Ctrl+T)",
-    "saved": "Saved"
+    "saved": "Saved",
+    "split": "Split",
+    "tagsHint": "Type a tag and press Enter",
+    "seekInEditor": "Ctrl+click a timestamp to play from it",
+    "selectTemplate": "Choose a template"
   },
   "transcript": {
     "title": "Transcript",
@@ -85,7 +100,8 @@ export const en = {
     "postMeeting": "Transcribe recording",
     "processing": "Transcribing…",
     "empty": "No transcript yet.",
-    "unavailable": "Live transcription is unavailable. You can transcribe the recording after the meeting."
+    "unavailable": "Live transcription is unavailable. Use post-meeting Whisper transcription when available.",
+    "consent": "Live transcription may send microphone audio to your system’s speech service."
   },
   "bookmarks": {
     "title": "Bookmarks",
@@ -103,7 +119,7 @@ export const en = {
     "speed": "Playback speed",
     "seek": "Playback position",
     "waveform": "Audio waveform",
-    "unavailable": "The recording file is unavailable on this device."
+    "unavailable": "The recording file is unavailable on this device.",
   },
   "templates": {
     "title": "Note templates",
@@ -111,7 +127,8 @@ export const en = {
     "dailyStandup": "Daily standup",
     "clientMeeting": "Client meeting",
     "oneOnOne": "1-on-1",
-    "projectReview": "Project review"
+    "projectReview": "Project review",
+    "language": "Template language"
   },
   "googleAuth": {
     "signIn": "Sign in with Google",
@@ -171,6 +188,11 @@ export const en = {
     "vi": "Vietnamese",
     "en": "English",
     "ja": "Japanese"
+  },
+  "spokenLanguageNames": {
+    "vi-VN": "Tiếng Việt",
+    "en-US": "English",
+    "ja-JP": "日本語"
   },
   "export": {
     "title": "Export meeting",

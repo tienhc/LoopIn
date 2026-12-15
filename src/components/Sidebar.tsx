@@ -10,11 +10,13 @@ import { formatDuration } from "../lib/format";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 
 interface Props {
+  locked: boolean;
+  onSelect: (id: string) => void;
   onCreate: () => void;
   onDelete: (meeting: MeetingCard) => void;
 }
 
-export function Sidebar({ onCreate, onDelete }: Props) {
+export function Sidebar({ locked, onSelect, onCreate, onDelete }: Props) {
   const { t, language } = useTranslation();
   const library = useMeetingStore();
   const settings = useSettingsStore();
@@ -42,7 +44,7 @@ export function Sidebar({ onCreate, onDelete }: Props) {
   return (
     <aside className="sidebar no-print" aria-label={t.sidebar.library}>
       <div className="grid gap-4 px-5 pt-5">
-        <button type="button" className="primary-button w-full" disabled={!settings.settings} onClick={onCreate}>
+        <button type="button" className="primary-button w-full" disabled={locked || !settings.settings} onClick={onCreate}>
           <Plus size={18} aria-hidden="true" />{t.sidebar.newMeeting}
         </button>
         <div className="search-box">
@@ -73,7 +75,8 @@ export function Sidebar({ onCreate, onDelete }: Props) {
           <ul className="grid gap-2">
             {library.items.map(({ meeting, field }) => (
               <li key={meeting.id} className="meeting-row" data-selected={meeting.id === library.selectedId}>
-                <button type="button" className="meeting-select" onClick={() => void library.select(meeting.id)}
+                <button type="button" className="meeting-select" disabled={locked && meeting.id !== library.selectedId}
+                  onClick={() => onSelect(meeting.id)}
                   aria-current={meeting.id === library.selectedId ? "true" : undefined}>
                   <span className="meeting-title">{meeting.title}</span>
                   <span className="meeting-meta">
@@ -87,7 +90,7 @@ export function Sidebar({ onCreate, onDelete }: Props) {
                     {field && <span>{t.searchFields[field]}</span>}
                   </span>
                 </button>
-                <button className="icon-button delete-meeting" type="button" aria-label={t.sidebar.deleteLabel}
+                <button className="icon-button delete-meeting" type="button" disabled={locked} aria-label={t.sidebar.deleteLabel}
                   title={t.sidebar.deleteLabel} onClick={() => onDelete(meeting)}>
                   <Trash2 size={16} aria-hidden="true" />
                 </button>

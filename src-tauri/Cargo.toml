@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.94"
 
 [build-dependencies]
-tauri-build = "=2.8.1"
+tauri-build = { version = "=2.8.1", features = [] }
 
 [dependencies]
 tauri = { version = "=2.13.1", features = ["protocol-asset"] }
@@ -21,3 +21,15 @@ thiserror = "=2.0.21"
 tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "sync", "time"] }
 unicode-normalization = "=0.1.26"
 sys-locale = "=0.3.2"
+
+sha2 = "=0.10.9"
+hound = "=3.5.1"
+tempfile = "=3.27.0"
+symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "isomp4", "mkv", "mp3", "pcm", "vorbis", "wav"] }
+
+[target.'cfg(windows)'.dependencies]
+cpal = "=0.18.2"
+rtrb = "=0.3.3"
+rubato = { version = "=0.16.2", default-features = false }
+webview2-com = "=0.39.1"
+windows-core = "=0.62.2"

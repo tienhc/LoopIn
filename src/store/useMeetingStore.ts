@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { normalizeIpcError, tauriApi } from "../services/tauriApi";
 import type {
-  CreateMeetingInput, Id, IpcError, ListCursor, Meeting, MeetingCard, SearchCursor, SearchField,
+  Bookmark, CreateMeetingInput, Id, IpcError, ListCursor, Meeting, MeetingCard, MeetingChange,
+  SavedRecording, SearchCursor, SearchField, TranscriptSegment,
 } from "../types/meeting";
 
 type LibraryItem = { meeting: MeetingCard; field: SearchField | null };
@@ -23,6 +24,10 @@ interface MeetingState {
   select: (id: Id) => Promise<void>;
   createMeeting: (input: CreateMeetingInput) => Promise<void>;
   deleteMeeting: (id: Id) => Promise<void>;
+  applyChange: (change: MeetingChange, meeting: Meeting) => void;
+  applyRecording: (saved: SavedRecording) => void;
+  applySegments: (id: Id, segments: TranscriptSegment[]) => void;
+  applyBookmark: (meetingId: Id, id: Id, bookmark: Bookmark | null) => void;
 }
 
 export const useMeetingStore = create<MeetingState>((set, get) => {
@@ -95,6 +100,44 @@ export const useMeetingStore = create<MeetingState>((set, get) => {
         set({ selected: null, selectedId: null, selectionError: null });
       }
       await get().refresh();
+    },
+    applyChange(change, meeting) {
+      const selected = get().selected;
+      if (selected?.card.id !== meeting.card.id) return;
+      const card = { ...selected.card, updatedAt: Math.max(selected.card.updatedAt, meeting.card.updatedAt) };
+      if (change.field === "title") card.title = meeting.card.title;
+      if (change.field === "tags") card.tags = meeting.card.tags;
+      if (change.field === "spoken_language") card.spokenLanguage = meeting.card.spokenLanguage;
+      set({ selected: {
+        ...selected, card,
+        notesMarkdown: change.field === "notes_markdown" ? meeting.notesMarkdown : selected.notesMarkdown,
+      } });
+    },
+    applyRecording({ meeting, media }) {
+      const selected = get().selected;
+      if (selected?.card.id === meeting.id) {
+        set({ selected: { ...selected, media, card: {
+          ...selected.card, durationMs: meeting.durationMs, recordingMode: meeting.recordingMode,
+          updatedAt: Math.max(selected.card.updatedAt, meeting.updatedAt),
+        } } });
+      }
+      void get().refresh();
+    },
+    applySegments(id, segments) {
+      const selected = get().selected;
+      if (selected?.card.id !== id) return;
+      const byId = new Map(selected.transcriptSegments.map((segment) => [segment.id, segment]));
+      for (const segment of segments) byId.set(segment.id, segment);
+      const transcriptSegments = [...byId.values()].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id));
+      set({ selected: { ...selected, transcriptSegments } });
+    },
+    applyBookmark(meetingId, id, bookmark) {
+      const selected = get().selected;
+      if (selected?.card.id !== meetingId) return;
+      const bookmarks = selected.bookmarks.filter((item) => item.id !== id);
+      if (bookmark) bookmarks.push(bookmark);
+      bookmarks.sort((a, b) => a.timestampMs - b.timestampMs || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      set({ selected: { ...selected, bookmarks } });
     },
   };
 });

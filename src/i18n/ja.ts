@@ -43,21 +43,32 @@ export const ja = {
     "transcript": "文字起こし"
   },
   "recorder": {
-    "screen": "画面を録画",
-    "audio": "音声のみ録音",
+    "screen": "アプリのウィンドウ / 画面",
+    "audio": "音声のみ (WASAPI)",
     "importAudio": "音声を読み込む",
     "start": "収録開始",
     "pause": "一時停止",
     "resume": "収録を再開",
     "stop": "収録停止",
-    "preview": "プレビュー",
+    "preview": "ライブプレビュー",
     "mic": "マイク",
     "systemAudio": "システム音声",
     "mute": "ミュート",
     "unmute": "ミュート解除",
     "volume": "音量",
     "switchWindow": "ウィンドウを切り替え",
-    "activeSource": "収録中のソース"
+    "activeSource": "収録中のソース",
+    "surfaceWindow": "ウィンドウ",
+    "surfaceMonitor": "画面",
+    "surfaceBrowser": "ブラウザーのタブ",
+    "surfaceUnknown": "選択した共有元",
+    "saving": "録画・録音を保存中…",
+    "starting": "キャプチャを準備中…",
+    "recovered": "「{title}」の録画・録音を復元しました。",
+    "recoveryFailed": "中断された録画・録音を復元できませんでした。",
+    "retryRecovery": "復元を再試行",
+    "closeCapture": "録画・録音を停止して保存し、MeetLite を閉じますか？",
+    "closeBusy": "録画・録音の処理が完了してから MeetLite を閉じてください。"
   },
   "audioWarnings": {
     "noSystemAudio": "選択したウィンドウはシステム音声を共有していません。映像と、利用可能なマイク音声の収録は続きます。",
@@ -77,7 +88,11 @@ export const ja = {
     "checklist": "チェックリスト",
     "insertTimestamp": "タイムスタンプを挿入",
     "timestampShortcut": "タイムスタンプを挿入（Ctrl+T）",
-    "saved": "保存済み"
+    "saved": "保存済み",
+    "split": "分割",
+    "tagsHint": "タグを入力して Enter キーを押します",
+    "seekInEditor": "Ctrl キーを押しながらタイムスタンプをクリックすると、その位置から再生します",
+    "selectTemplate": "テンプレートを選択"
   },
   "transcript": {
     "title": "文字起こし",
@@ -85,7 +100,8 @@ export const ja = {
     "postMeeting": "収録ファイルを文字起こし",
     "processing": "文字起こし中…",
     "empty": "文字起こしはまだありません。",
-    "unavailable": "リアルタイム文字起こしを利用できません。会議後に収録ファイルから文字起こしできます。"
+    "unavailable": "ライブ文字起こしは利用できません。会議後に Whisper で文字起こしできる場合は、そちらを利用してください。",
+    "consent": "ライブ文字起こしでは、マイクの音声がシステムの音声認識サービスに送信される場合があります。"
   },
   "bookmarks": {
     "title": "ブックマーク",
@@ -103,7 +119,7 @@ export const ja = {
     "speed": "再生速度",
     "seek": "再生位置",
     "waveform": "音声波形",
-    "unavailable": "この端末で収録ファイルを利用できません。"
+    "unavailable": "この端末で収録ファイルを利用できません。",
   },
   "templates": {
     "title": "ノートのテンプレート",
@@ -111,7 +127,8 @@ export const ja = {
     "dailyStandup": "デイリースタンドアップ",
     "clientMeeting": "顧客との打ち合わせ",
     "oneOnOne": "1 オン 1",
-    "projectReview": "プロジェクトレビュー"
+    "projectReview": "プロジェクトレビュー",
+    "language": "テンプレートの言語"
   },
   "googleAuth": {
     "signIn": "Google でログイン",
@@ -171,6 +188,11 @@ export const ja = {
     "vi": "ベトナム語",
     "en": "英語",
     "ja": "日本語"
+  },
+  "spokenLanguageNames": {
+    "vi-VN": "Tiếng Việt",
+    "en-US": "English",
+    "ja-JP": "日本語"
   },
   "export": {
     "title": "会議をエクスポート",

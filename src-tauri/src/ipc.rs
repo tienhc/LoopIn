@@ -14,18 +14,58 @@ pub enum ErrorKey {
     Conflict,
     Busy,
     PermissionDenied,
+    Cancelled,
+    UnsupportedMedia,
+    CaptureUnavailable,
+    CaptureDegraded,
+    CaptureInterrupted,
+    EmptyRecording,
+    OutOfOrder,
+    LimitExceeded,
     DiskIo,
     Database,
     Internal,
 }
 
-#[derive(Debug, thiserror::Error, Serialize)]
+#[derive(Debug, Clone, thiserror::Error, Serialize)]
 #[error("{message_key:?}")]
 #[serde(rename_all = "camelCase")]
 pub struct IpcError {
     message_key: ErrorKey,
     retryable: bool,
-    details: Option<()>,
+    details: Option<ErrorDetails>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum ErrorDetails {
+    Sequence { expected_sequence: u32 },
+    Limit { max: u64 },
+}
+
+impl IpcError {
+    pub fn is_not_found(&self) -> bool {
+        matches!(self.message_key, ErrorKey::NotFound)
+    }
+    pub fn sequence(expected_sequence: u32) -> Self {
+        Self {
+            message_key: ErrorKey::OutOfOrder,
+            retryable: true,
+            details: Some(ErrorDetails::Sequence { expected_sequence }),
+        }
+    }
+
+    pub fn limit(max: u64) -> Self {
+        Self {
+            message_key: ErrorKey::LimitExceeded,
+            retryable: false,
+            details: Some(ErrorDetails::Limit { max }),
+        }
+    }
 }
 
 impl From<ErrorKey> for IpcError {
@@ -68,6 +108,8 @@ wire_enum!(Theme { Light => "light", Dark => "dark" });
 wire_enum!(RecordingMode { None => "none", Screen => "screen", Wasapi => "wasapi", Import => "import" });
 wire_enum!(MediaMime { VideoWebm => "video/webm", AudioWebm => "audio/webm", AudioWav => "audio/wav",
     AudioMpeg => "audio/mpeg", AudioMp4 => "audio/mp4" });
+wire_enum!(ScreenMime { VideoWebm => "video/webm" });
+wire_enum!(SessionState { Recording => "recording", Paused => "paused" });
 wire_enum!(SyncStatus { LocalOnly => "local_only", Syncing => "syncing", Synced => "synced", SyncError => "sync_error" });
 wire_enum!(SegmentSource { Live => "live", Whisper => "whisper" });
 wire_enum!(SearchField { Title => "title", Tags => "tags", Notes => "notes", Transcript => "transcript" });
@@ -105,6 +147,16 @@ macro_rules! dto {
 }
 
 dto! {
+    SessionRef { session_id: String }
+    StartScreenInput { meeting_id: String, session_id: String, mime: ScreenMime }
+    FinalizeScreenInput { session_id: String, chunk_count: u32, active_ms: Ms }
+    RecordingSession { meeting_id: String, session_id: String, state: SessionState, active_ms: Ms }
+    ChunkAck { next_sequence: u32, bytes_committed: u64 }
+    SavedRecording { meeting: MeetingCard, media: Media }
+    StartWasapiInput { meeting_id: String, session_id: String, loopback: bool, mic: bool }
+    WasapiStarted { session: RecordingSession, loopback: bool, mic: bool }
+    WasapiLevelEvent { session_id: String, active_ms: Ms, mic_rms: Option<f32>,
+        loopback_rms: Option<f32>, mix_rms: f32 }
     MeetingRef { meeting_id: String }
     ChildRef { meeting_id: String, id: String }
     ListCursor { updated_at: Ms, id: String }
@@ -193,7 +245,7 @@ pub enum SettingInput {
     },
 }
 
-fn check_window(window: &WebviewWindow) -> Result<()> {
+pub fn check_window(window: &WebviewWindow) -> Result<()> {
     if window.label() != "main" {
         return Err(ErrorKey::PermissionDenied.into());
     }

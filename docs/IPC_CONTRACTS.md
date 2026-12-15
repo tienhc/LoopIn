@@ -30,6 +30,7 @@ In the Rust column `S` means `State<'_, AppState>`, `W` means `WebviewWindow` an
 | `start_wasapi_recording(s: S, input: StartWasapiInput) -> R<WasapiStarted>` | `start_wasapi_recording(input: StartWasapiInput): Promise<WasapiStarted>` | Start with at least one requested endpoint available. Return enabled sources. Replaying an identical active start returns its current session. |
 | `pause_wasapi_recording(s: S, input: SessionRef) -> R<RecordingSession>` | `pause_wasapi_recording(input: SessionRef): Promise<RecordingSession>` | Stop admitting frames at a worker boundary and checkpoint. Paused is a successful replay. |
 | `resume_wasapi_recording(s: S, input: SessionRef) -> R<RecordingSession>` | `resume_wasapi_recording(input: SessionRef): Promise<RecordingSession>` | Resume at the next frame after resetting capture queues. Recording is a successful replay. |
+| `set_wasapi_gains(s: S, input: WasapiGains) -> R<()>` | `set_wasapi_gains(input: WasapiGains): Promise<null>` | Set the microphone and system gain from 0 to 1. Zero mutes the source. |
 | `stop_wasapi_recording(s: S, input: SessionRef) -> R<SavedRecording>` | `stop_wasapi_recording(input: SessionRef): Promise<SavedRecording>` | Stop streams, drain committed worker state, finalize WAV and attach. Replays return the existing attachment. |
 | `import_audio_file(s: S, window: W, input: MeetingRef) -> R<SavedRecording>` | `import_audio_file(input: MeetingRef): Promise<SavedRecording>` | Rust opens a native picker, verifies selected media, stages a copy, and attaches. Dialog dismissal returns `cancelled`. |
 | `google_login(s: S) -> R<AuthState>` | `google_login(): Promise<AuthState>` | Wait for external browser flow and credential verification. Reject concurrent attempts as `busy`. |
@@ -140,6 +141,7 @@ struct FinalizeScreenInput { session_id: Id, chunk_count: u32, active_ms: Ms }
 struct ChunkAck { next_sequence: u32, bytes_committed: u64 }
 struct SavedRecording { meeting: MeetingCard, media: Media }
 struct StartWasapiInput { meeting_id: Id, session_id: Id, loopback: bool, mic: bool }
+struct WasapiGains { session_id: Id, mic: f32, system: f32 }
 struct WasapiStarted { session: RecordingSession, loopback: bool, mic: bool }
 // tag = "status"
 enum RecoveryEntry {
@@ -254,6 +256,7 @@ type ChunkHeaders = SessionRef & { sequence: number; activeMs: Ms };
 type ChunkAck = { nextSequence: number; bytesCommitted: number };
 type SavedRecording = { meeting: MeetingCard; media: Media };
 type StartWasapiInput = MeetingRef & SessionRef & { loopback: boolean; mic: boolean };
+type WasapiGains = SessionRef & { mic: number; system: number };
 type WasapiStarted = { session: RecordingSession; loopback: boolean; mic: boolean };
 type RecoveryEntry =
   | (SessionRef & { status: "recovered"; saved: SavedRecording })
@@ -329,7 +332,7 @@ type MeetLiteEvents = {
 
 | Event | Rust emission and interpretation |
 | --- | --- |
-| `recording:wasapi-level` | Up to 10 Hz while recording. Normalized finite RMS 0–1 for the preceding output window, null for each unavailable source. |
+| `recording:wasapi-level` | Approximately 15 Hz while recording. Normalized finite RMS 0–1 for the preceding output window, null for each unavailable source. |
 | `recording:error` | On capture degradation or backend failure. `recoverable` indicates an active surviving source or a retained on-disk prefix. A `capture_degraded` event with a surviving source keeps recording. Other fatal errors stop admission and trigger prefix recovery. |
 | `drive:upload-progress` | Emit on initial session, acknowledged progress, completion or failure. One ID per file session. Reset to zero with a new ID on session restart. |
 | `auth:state-changed` | Emit on a change in public state, with the complete `AuthState`. Refresh success within the same state needs no event. |
