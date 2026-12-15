@@ -27,6 +27,233 @@ fn create(db: &mut Connection, root: &Path, title: &str) -> CreateMeetingInput {
 }
 
 #[test]
+fn migrations_are_idempotent_on_reopen() {
+    let fixture = tempfile::tempdir().unwrap();
+    let database = Database::open(fixture.path().to_path_buf()).unwrap();
+    let input = database
+        .run_blocking(|db, root| Ok(create(db, root, "Biên bản 会議")))
+        .unwrap();
+    let applied = |database: &Database| {
+        database
+            .run_blocking(|db, _| {
+                let mut stmt = db.prepare(
+                    "SELECT version, applied_at FROM schema_migrations ORDER BY version",
+                )?;
+                let rows =
+                    stmt.query_map([], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, i64>(1)?)))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .unwrap()
+    };
+    let first = applied(&database);
+    assert!(first
+        .iter()
+        .map(|row| row.0)
+        .eq(1..=MIGRATIONS.len() as u32));
+    drop(database);
+    let reopened = Database::open(fixture.path().to_path_buf()).unwrap();
+    assert_eq!(applied(&reopened), first);
+    let saved = reopened
+        .run_blocking(|db, root| {
+            Database::get_meeting(
+                db,
+                root,
+                MeetingRef {
+                    meeting_id: input.id,
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(saved.card.title, input.title);
+}
+
+#[test]
+fn unicode_search_finds_vietnamese_and_japanese_in_mixed_meetings() {
+    let fixture = tempfile::tempdir().unwrap();
+    let database = Database::open(fixture.path().to_path_buf()).unwrap();
+    let root = &database.recordings;
+    let db = &mut *database.connection.lock().unwrap();
+    create(db, root, "Unrelated / 定例会議");
+    let meeting_id = create(db, root, "Kickoff: HỌP KHÁCH HÀNG / 定例ミーティングの準備").id;
+    Database::update_meeting(
+        db,
+        root,
+        UpdateMeetingInput {
+            meeting_id: meeting_id.clone(),
+            change: MeetingChange::NotesMarkdown {
+                value: "Review biên bản và今日の議事録を確認".into(),
+            },
+        },
+    )
+    .unwrap();
+    Database::save_transcript_segments(
+        db,
+        root,
+        SaveSegmentsInput {
+            meeting_id: meeting_id.clone(),
+            segments: vec![LiveSegmentInput {
+                id: Uuid::new_v4().to_string(),
+                start_ms: 20,
+                end_ms: 50,
+                text: "Follow-up: họp nhóm / 次の打ち合わせを決める".into(),
+                language: UiLanguage::Ja,
+            }],
+        },
+    )
+    .unwrap();
+    for (query, field) in [
+        ("họp khách hàng", SearchField::Title),
+        ("ミーティング", SearchField::Title),
+        (
+            "KICKOFF: hop khach hang / 定例ミーティング",
+            SearchField::Title,
+        ),
+        ("biên bản", SearchField::Notes),
+        ("bie\u{302}n ba\u{309}n", SearchField::Notes),
+        ("議事録", SearchField::Notes),
+        ("打ち合わせ", SearchField::Transcript),
+        ("わせ", SearchField::Transcript),
+        ("họp nhóm", SearchField::Transcript),
+    ] {
+        let page = Database::search_meetings(
+            db,
+            root,
+            SearchInput {
+                query: query.into(),
+                limit: 10,
+                cursor: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(page.items.len(), 1, "{query}");
+        assert_eq!(page.items[0].meeting.id, meeting_id);
+        assert_eq!(page.items[0].field, field);
+    }
+}
+
+#[test]
+fn child_crud_and_meeting_delete_preserve_other_meetings() {
+    let fixture = tempfile::tempdir().unwrap();
+    let database = Database::open(fixture.path().to_path_buf()).unwrap();
+    let root = &database.recordings;
+    let db = &mut *database.connection.lock().unwrap();
+    let meeting_id = create(db, root, "Biên bản").id;
+    let other_id = create(db, root, "別の会議").id;
+    let reference = MeetingRef {
+        meeting_id: meeting_id.clone(),
+    };
+    let make_segment = |text: &str| LiveSegmentInput {
+        id: Uuid::new_v4().to_string(),
+        start_ms: 20,
+        end_ms: 50,
+        text: text.into(),
+        language: UiLanguage::Vi,
+    };
+    let live = Database::save_transcript_segments(
+        db,
+        root,
+        SaveSegmentsInput {
+            meeting_id: meeting_id.clone(),
+            segments: vec![make_segment("Bắt đầu cuộc họp")],
+        },
+    )
+    .unwrap()
+    .remove(0);
+    let other = Database::save_transcript_segments(
+        db,
+        root,
+        SaveSegmentsInput {
+            meeting_id: other_id.clone(),
+            segments: vec![make_segment("Other meeting")],
+        },
+    )
+    .unwrap();
+    let mut bookmark = BookmarkInput {
+        id: Uuid::new_v4().to_string(),
+        meeting_id: meeting_id.clone(),
+        timestamp_ms: 20,
+        label: Some("議事録".into()),
+    };
+    let mut action = ActionItem {
+        id: Uuid::new_v4().to_string(),
+        meeting_id: meeting_id.clone(),
+        text: "Gửi biên bản".into(),
+        assignee: Some("佐藤".into()),
+        due_date: Some("2026-12-20".into()),
+        completed: false,
+        sort_order: 0,
+    };
+    let first = Database::upsert_bookmark(db, root, bookmark.clone()).unwrap();
+    Database::upsert_action_item(db, root, action.clone()).unwrap();
+    let snapshot = Database::get_meeting(db, root, reference.clone()).unwrap();
+    assert_eq!(snapshot.transcript_segments, [live.clone()]);
+    assert_eq!(snapshot.bookmarks, [first.clone()]);
+    assert_eq!(snapshot.action_items, [action.clone()]);
+
+    // Live segments are immutable. Whisper replaces its own segments while preserving live ones.
+    let mut whisper = TranscriptSegment {
+        id: Uuid::new_v4().to_string(),
+        source: SegmentSource::Whisper,
+        text: "議事録の下書き".into(),
+        ..live.clone()
+    };
+    phase5::replace_whisper(db, root, snapshot, vec![whisper.clone()]).unwrap();
+    let snapshot = Database::get_meeting(db, root, reference.clone()).unwrap();
+    assert!(snapshot.transcript_segments.contains(&whisper));
+    whisper.id = Uuid::new_v4().to_string();
+    whisper.text = "議事録の確認".into();
+    whisper.start_ms += 1;
+    phase5::replace_whisper(db, root, snapshot, vec![whisper.clone()]).unwrap();
+    bookmark.label = None;
+    bookmark.timestamp_ms = 40;
+    action.completed = true;
+    action.assignee = None;
+    let edited = Database::upsert_bookmark(db, root, bookmark.clone()).unwrap();
+    Database::upsert_action_item(db, root, action.clone()).unwrap();
+    let snapshot = Database::get_meeting(db, root, reference.clone()).unwrap();
+    assert_eq!(snapshot.transcript_segments, [live, whisper]);
+    assert_eq!(edited.created_at, first.created_at);
+    assert_eq!(edited.timestamp_ms, 40);
+    assert_eq!(edited.label, None);
+    assert_eq!(snapshot.bookmarks, [edited]);
+    assert_eq!(snapshot.action_items, [action.clone()]);
+
+    let child = |id: String| ChildRef {
+        meeting_id: meeting_id.clone(),
+        id,
+    };
+    Database::delete_bookmark(db, root, child(bookmark.id.clone())).unwrap();
+    Database::delete_action_item(db, root, child(action.id.clone())).unwrap();
+    let snapshot = Database::get_meeting(db, root, reference.clone()).unwrap();
+    assert!(snapshot.bookmarks.is_empty() && snapshot.action_items.is_empty());
+    Database::upsert_bookmark(db, root, bookmark).unwrap();
+    Database::upsert_action_item(db, root, action).unwrap();
+    Database::delete_meeting(db, root, reference.clone()).unwrap();
+    assert!(Database::get_meeting(db, root, reference)
+        .unwrap_err()
+        .is_not_found());
+    for table in ["transcript_segments", "bookmarks", "action_items"] {
+        let count: i64 = db
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE meeting_id=?1"),
+                [&meeting_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    let unaffected = Database::get_meeting(
+        db,
+        root,
+        MeetingRef {
+            meeting_id: other_id,
+        },
+    )
+    .unwrap();
+    assert_eq!(unaffected.transcript_segments, other);
+}
+
+#[test]
 fn unicode_search_ranks_fields_and_pages_without_duplicates() {
     let fixture = Fixture::new();
     let database = Database::open(fixture.0.clone()).unwrap();

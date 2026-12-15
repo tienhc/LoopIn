@@ -288,6 +288,27 @@ struct GeneratedAction {
     due_date: Option<String>,
 }
 
+fn parse_summary_response(output: &Value) -> Result<SummaryResponse> {
+    let content = output
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .ok_or(ErrorKey::InvalidResponse)?
+        .trim();
+    let content = if let Some(fenced) = content.strip_prefix("```") {
+        let (language, body) = fenced.split_once('\n').ok_or(ErrorKey::InvalidResponse)?;
+        let language = language.trim();
+        if !language.is_empty() && !language.eq_ignore_ascii_case("json") {
+            return Err(ErrorKey::InvalidResponse.into());
+        }
+        body.strip_suffix("```")
+            .ok_or(ErrorKey::InvalidResponse)?
+            .trim()
+    } else {
+        content
+    };
+    serde_json::from_str(content).map_err(|_| ErrorKey::InvalidResponse.into())
+}
+
 fn required_optional<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<String>, D::Error> {
@@ -383,12 +404,7 @@ pub async fn generate_meeting_summary(
         }
     })?;
     let output: Value = cloud::json(response, 256 * 1024).await?;
-    let content = output
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .ok_or(ErrorKey::InvalidResponse)?;
-    let generated: SummaryResponse =
-        serde_json::from_str(content).map_err(|_| ErrorKey::InvalidResponse)?;
+    let generated = parse_summary_response(&output)?;
     if generated.action_items.len() > 100 {
         return Err(ErrorKey::InvalidResponse.into());
     }
@@ -416,4 +432,58 @@ pub async fn generate_meeting_summary(
     }
     db.run(move |db, root| phase5::save_summary(db, root, meeting, summary, actions))
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUMMARY: &str = r#"{"executive_summary":"Biên bản 会議","key_decisions":["確認済み"],"action_items":[{"text":"Gửi ghi chú","assignee":null,"due_date":"2026-12-20"}]}"#;
+
+    fn provider_response(content: &str) -> Value {
+        json!({"choices": [{"message": {"content": content}}]})
+    }
+
+    fn assert_summary(response: &Value) {
+        let summary = parse_summary_response(response).unwrap();
+        assert_eq!(summary.executive_summary, "Biên bản 会議");
+        assert_eq!(summary.key_decisions, ["確認済み"]);
+        assert_eq!(summary.action_items.len(), 1);
+        let action = &summary.action_items[0];
+        assert_eq!(action.text, "Gửi ghi chú");
+        assert_eq!(action.assignee, None);
+        assert_eq!(action.due_date.as_deref(), Some("2026-12-20"));
+    }
+
+    #[test]
+    fn parses_clean_provider_json() {
+        assert_summary(&provider_response(SUMMARY));
+    }
+
+    #[test]
+    fn parses_markdown_fenced_provider_json() {
+        assert_summary(&provider_response(&format!(
+            " \r\n```json\r\n{SUMMARY}\r\n```\r\n"
+        )));
+        assert_summary(&provider_response(&format!("```\n{SUMMARY}\n```")));
+    }
+
+    #[test]
+    fn malformed_provider_json_returns_invalid_response() {
+        for output in [
+            provider_response("{invalid"),
+            provider_response("```json\n{invalid\n```"),
+            provider_response(&format!("```json\n{SUMMARY}")),
+            provider_response(r#"{"executive_summary":"Missing fields"}"#),
+            json!({"choices": []}),
+        ] {
+            let Err(error) = parse_summary_response(&output) else {
+                panic!("Accepted invalid response: {output}");
+            };
+            assert_eq!(
+                serde_json::to_value(error).unwrap()["messageKey"],
+                "invalid_response"
+            );
+        }
+    }
 }

@@ -627,7 +627,7 @@ impl<'a> Drive<'a> {
             let (range, data) = if probe {
                 (format!("bytes */{size}"), Vec::new())
             } else {
-                let count = (size - offset).min(CHUNK as u64) as usize;
+                let (count, range) = upload_chunk(offset, size);
                 let mut data = vec![0; count];
                 file.seek(std::io::SeekFrom::Start(offset))
                     .await
@@ -636,7 +636,7 @@ impl<'a> Drive<'a> {
                     .await
                     .map_err(|_| ErrorKey::DiskIo)?;
                 max_sent = offset + count as u64;
-                (format!("bytes {offset}-{}/{size}", max_sent - 1), data)
+                (range, data)
             };
             let response = self
                 .request(|client| {
@@ -696,6 +696,14 @@ impl<'a> Drive<'a> {
             failures += 1;
         }
     }
+}
+
+fn upload_chunk(offset: u64, size: u64) -> (usize, String) {
+    let count = (size - offset).min(CHUNK as u64) as usize;
+    (
+        count,
+        format!("bytes {offset}-{}/{size}", offset + count as u64 - 1),
+    )
 }
 
 fn acknowledged(response: &Response, size: u64) -> Result<u64> {
@@ -1213,6 +1221,28 @@ pub async fn drive_pull_meetings(window: WebviewWindow) -> Result<DrivePullResul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_ranges_align_nonfinal_chunks_and_stop_at_the_last_byte() {
+        let size = 8_388_625;
+        for (start, expected) in [
+            (0, "bytes 0-4194303/8388625"),
+            (4_194_304, "bytes 4194304-8388607/8388625"),
+        ] {
+            let (length, range) = upload_chunk(start, size);
+            assert_eq!(length, 4_194_304);
+            assert_eq!(length % (256 * 1024), 0);
+            assert_eq!(range, expected);
+        }
+        assert_eq!(
+            upload_chunk(8_388_608, size),
+            (17, "bytes 8388608-8388624/8388625".into())
+        );
+        assert_eq!(
+            upload_chunk(0, 4_194_304),
+            (4_194_304, "bytes 0-4194303/4194304".into())
+        );
+    }
 
     fn bundle(id: &str, title: &str, revision: Ms) -> Bundle {
         Bundle {

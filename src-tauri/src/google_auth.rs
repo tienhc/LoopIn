@@ -341,6 +341,10 @@ enum Callback {
     Code(String),
 }
 
+fn pkce_challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
 async fn read_callback(stream: &mut TcpStream, host: &str, state: &str) -> Callback {
     let mut data = [0; 8192];
     let mut used = 0;
@@ -410,7 +414,7 @@ async fn complete_login(
     let (id, secret) = configured()?;
     let verifier = random::<64>()?;
     let state = random::<32>()?;
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let challenge = pkce_challenge(&verifier);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|_| ErrorKey::OAuthFailed)?;
@@ -671,6 +675,10 @@ mod tests {
             Callback::Invalid
         ));
         assert!(matches!(
+            callback("/callback?error=access_denied&state=wrong", None).await,
+            Callback::Invalid
+        ));
+        assert!(matches!(
             callback("/callback?code=abc&state=expected&state=expected", None).await,
             Callback::Invalid
         ));
@@ -685,14 +693,38 @@ mod tests {
     }
 
     #[test]
-    fn callback_locales_have_success_and_error_copy() {
-        let copy: std::collections::HashMap<String, CallbackCopy> =
-            serde_json::from_str(include_str!("i18n/oauth.json")).unwrap();
-        assert_eq!(copy.len(), 3);
-        for locale in ["vi", "en", "ja"] {
-            let copy = &copy[locale];
-            assert!(!copy.success.trim().is_empty() && !copy.error.trim().is_empty());
-            assert!(!copy.success_title.trim().is_empty() && !copy.error_title.trim().is_empty());
+    fn pkce_matches_rfc_7636_appendix_b() {
+        let challenge = pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+        assert_eq!(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert!(!challenge.contains('='));
+    }
+
+    #[tokio::test]
+    async fn callback_renders_localized_utf8_html() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for (locale, success, error) in [
+            ("vi", "Đăng nhập thành công", "Không thể hoàn tất đăng nhập"),
+            ("en", "Sign-in successful", "Sign-in could not be completed"),
+            ("ja", "ログイン完了", "ログインを完了できませんでした"),
+        ] {
+            for (ok, text, status) in [(true, success, "200 OK"), (false, error, "400 Bad Request")]
+            {
+                let mut client = TcpStream::connect(listener.local_addr().unwrap())
+                    .await
+                    .unwrap();
+                let (mut server, _) = listener.accept().await.unwrap();
+                reply(&mut server, locale, status, ok).await;
+                drop(server);
+                let mut response = Vec::new();
+                client.read_to_end(&mut response).await.unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (headers, html) = response.split_once("\r\n\r\n").unwrap();
+                assert!(headers.starts_with(&format!("HTTP/1.1 {status}\r\n")));
+                assert!(headers.contains("Content-Type: text/html; charset=utf-8"));
+                assert!(headers.contains(&format!("Content-Length: {}", html.len())));
+                assert!(html.starts_with(&format!("<!doctype html><html lang=\"{locale}\">")));
+                assert!(html.contains(text), "{locale} {status}");
+            }
         }
     }
 }

@@ -1,4 +1,6 @@
 pub(crate) mod containers;
+#[cfg(test)]
+mod tests;
 #[cfg(windows)]
 mod wasapi;
 
@@ -568,38 +570,83 @@ pub async fn append_recording_chunk(
     let digest = Sha256::digest(&bytes);
     s.run(move |db, _| {
         let mut handle = handle.lock().map_err(|_| ErrorKey::Internal)?;
-        let journal = Journal::read(db, &session)?;
-        let expected: u32 = db.query_row(
-            "SELECT COALESCE(MAX(sequence)+1,0) FROM screen_chunks WHERE session_id=?1",
-            [&session], |row| row.get(0))?;
-        if sequence > expected { return Err(IpcError::sequence(expected)); }
-        if sequence < expected {
-            let (end, time, hash): (i64, i64, Vec<u8>) = db.query_row(
-                "SELECT end_offset,active_ms,sha256 FROM screen_chunks WHERE session_id=?1 AND sequence=?2",
-                params![session, sequence], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            let start: i64 = if sequence == 0 { 0 } else { db.query_row(
+        append_screen_chunk(
+            db,
+            &mut handle.file,
+            &session,
+            sequence,
+            active_ms,
+            &bytes,
+            &digest,
+        )
+    })
+    .await
+}
+
+fn append_screen_chunk(
+    db: &mut Connection,
+    file: &mut File,
+    session: &str,
+    sequence: u32,
+    active_ms: Ms,
+    bytes: &[u8],
+    digest: &[u8],
+) -> Result<ChunkAck> {
+    let journal = Journal::read(db, session)?;
+    let expected: u32 = db.query_row(
+        "SELECT COALESCE(MAX(sequence)+1,0) FROM screen_chunks WHERE session_id=?1",
+        [session],
+        |row| row.get(0),
+    )?;
+    if sequence > expected {
+        return Err(IpcError::sequence(expected));
+    }
+    if sequence < expected {
+        let (end, time, hash): (i64, i64, Vec<u8>) = db.query_row(
+            "SELECT end_offset,active_ms,sha256 FROM screen_chunks WHERE session_id=?1 AND sequence=?2",
+            params![session, sequence], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let start: i64 = if sequence == 0 {
+            0
+        } else {
+            db.query_row(
                 "SELECT end_offset FROM screen_chunks WHERE session_id=?1 AND sequence=?2",
-                params![session, sequence - 1], |row| row.get(0))? };
-            if end - start != bytes.len() as i64 || time as u64 != active_ms || hash.as_slice() != digest.as_slice() {
-                return Err(ErrorKey::Conflict.into());
-            }
-            return Ok(ChunkAck { next_sequence: sequence + 1, bytes_committed: end as u64 });
+                params![session, sequence - 1],
+                |row| row.get(0),
+            )?
+        };
+        if end - start != bytes.len() as i64
+            || time as u64 != active_ms
+            || hash.as_slice() != digest
+        {
+            return Err(ErrorKey::Conflict.into());
         }
-        if active_ms < journal.duration { return Err(ErrorKey::InvalidInput.into()); }
-        let file = &mut handle.file;
-        if disk(file.metadata())?.len() < journal.bytes { return Err(ErrorKey::DiskIo.into()); }
-        let end = journal.bytes + bytes.len() as u64;
-        ms(end)?;
-        disk(file.set_len(journal.bytes))?;
-        disk(file.seek(SeekFrom::Start(journal.bytes)))?;
-        disk(file.write_all(&bytes).and_then(|()| file.sync_data()))?;
-        let tx = db.transaction()?;
-        tx.execute("INSERT INTO screen_chunks VALUES (?1,?2,?3,?4,?5)",
-            params![session, sequence, end as i64, active_ms as i64, digest.as_slice()])?;
-        checkpoint(&tx, &session, end, active_ms)?;
-        tx.commit()?;
-        Ok(ChunkAck { next_sequence: sequence + 1, bytes_committed: end })
-    }).await
+        return Ok(ChunkAck {
+            next_sequence: sequence + 1,
+            bytes_committed: end as u64,
+        });
+    }
+    if active_ms < journal.duration {
+        return Err(ErrorKey::InvalidInput.into());
+    }
+    if disk(file.metadata())?.len() < journal.bytes {
+        return Err(ErrorKey::DiskIo.into());
+    }
+    let end = journal.bytes + bytes.len() as u64;
+    ms(end)?;
+    disk(file.set_len(journal.bytes))?;
+    disk(file.seek(SeekFrom::Start(journal.bytes)))?;
+    disk(file.write_all(bytes).and_then(|()| file.sync_data()))?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "INSERT INTO screen_chunks VALUES (?1,?2,?3,?4,?5)",
+        params![session, sequence, end as i64, active_ms as i64, digest],
+    )?;
+    checkpoint(&tx, session, end, active_ms)?;
+    tx.commit()?;
+    Ok(ChunkAck {
+        next_sequence: sequence + 1,
+        bytes_committed: end,
+    })
 }
 
 #[tauri::command]
@@ -643,14 +690,15 @@ pub async fn finalize_recording_session(
     if live && count != input.chunk_count {
         return Err(IpcError::sequence(count));
     }
-    worker(move || {
-        if count == 0 {
-            discard(&db, &journal)?;
-            return Err(ErrorKey::EmptyRecording.into());
-        }
-        seal(&db, &journal)
-    })
-    .await
+    worker(move || finalize_screen(&db, &journal, count)).await
+}
+
+fn finalize_screen(db: &Database, journal: &Journal, count: u32) -> Result<SavedRecording> {
+    if count == 0 {
+        discard(db, journal)?;
+        return Err(ErrorKey::EmptyRecording.into());
+    }
+    seal(db, journal)
 }
 
 #[tauri::command]

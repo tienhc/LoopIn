@@ -75,10 +75,21 @@ mod tests {
             "Tiếng Việt_会議_"
         );
         assert_eq!(sanitize_folder_name("COM¹.txt"), "_COM¹.txt");
-        assert_eq!(sanitize_folder_name(".."), "meeting");
         let family = "👩‍👩‍👧‍👦";
         let truncated = sanitize_folder_name(&family.repeat(40));
         assert!(truncated.encode_utf16().count() <= 80);
         assert_eq!(truncated, family.repeat(truncated.graphemes(true).count()));
+    }
+
+    #[test]
+    fn folder_names_replace_windows_punctuation_and_neutralize_traversal() {
+        assert_eq!(sanitize_folder_name("\\/:*?\"<>|"), "_________");
+        assert_eq!(sanitize_folder_name("../議事録"), ".._議事録");
+        for title in ["", " \t\n\u{3000}", ".", ".."] {
+            assert_eq!(sanitize_folder_name(title), "meeting");
+        }
+        let long = sanitize_folder_name(&"Họp会議".repeat(70));
+        assert_eq!(long.encode_utf16().count(), 79);
+        assert!(long.starts_with("Họp会議"));
     }
 }

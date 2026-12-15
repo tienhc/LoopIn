@@ -339,3 +339,98 @@ pub async fn export_meeting_file(
         file_name: base,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_text_export(extension: &str, markdown: bool) {
+        let directory = tempfile::tempdir().unwrap();
+        let database = Database::open(directory.path().to_path_buf()).unwrap();
+        let id = "00000000-0000-4000-8000-000000000001".to_owned();
+        let mut meeting = database
+            .run_blocking(|conn, root| {
+                Database::create_meeting(
+                    conn,
+                    root,
+                    CreateMeetingInput {
+                        id: id.clone(),
+                        title: "Biên bản 議事録".into(),
+                        spoken_language: SpokenLanguage::ViVn,
+                    },
+                )
+            })
+            .unwrap();
+        meeting.notes_markdown =
+            "**Đã xác nhận** [00:00] — ミーティング\n\n- [x] Đã duyệt\n- [ ] 未確認".into();
+        meeting.bookmarks = vec![Bookmark {
+            id: "00000000-0000-4000-8000-000000000002".into(),
+            meeting_id: id.clone(),
+            timestamp_ms: 258_000,
+            label: Some("Quyết định 決定".into()),
+            created_at: 0,
+        }];
+        meeting.transcript_segments = vec![TranscriptSegment {
+            id: "00000000-0000-4000-8000-000000000003".into(),
+            meeting_id: id.clone(),
+            start_ms: 3_661_000,
+            end_ms: 3_662_000,
+            text: "Họp khách hàngとの打ち合わせ".into(),
+            source: SegmentSource::Live,
+            language: SegmentLanguage::Ja,
+        }];
+        meeting.action_items = [(true, "Gửi biên bản"), (false, "資料を確認")]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (completed, text))| ActionItem {
+                id: format!("00000000-0000-4000-8000-00000000000{}", index + 4),
+                meeting_id: id.clone(),
+                text: text.into(),
+                assignee: None,
+                due_date: None,
+                completed,
+                sort_order: index as u32,
+            })
+            .collect();
+        let copy: HashMap<String, Copy> =
+            serde_json::from_str(include_str!("../../src/i18n/minutes.json")).unwrap();
+        let path = directory.path().join(format!("minutes.{extension}"));
+        std::fs::write(&path, render(&meeting, &copy["vi"], markdown).as_bytes()).unwrap();
+        let output = std::fs::read_to_string(path).unwrap();
+        let title = if markdown {
+            "# Biên bản 議事録"
+        } else {
+            "Biên bản 議事録"
+        };
+        let notes = if markdown {
+            "**Đã xác nhận** [00:00] — ミーティング"
+        } else {
+            "Đã xác nhận [00:00] — ミーティング"
+        };
+        assert_eq!(output.lines().next(), Some(title));
+        for line in [
+            notes,
+            "- [x] Gửi biên bản",
+            "- [ ] 資料を確認",
+            "- [x] Đã duyệt",
+            "- [ ] 未確認",
+            "- [04:18] Quyết định 決定",
+            "[01:01:01] Họp khách hàngとの打ち合わせ",
+        ] {
+            assert!(
+                output.lines().any(|actual| actual == line),
+                "Expected {line:?} in {output:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn markdown_export_preserves_multilingual_content_and_action_states() {
+        check_text_export("md", true);
+    }
+
+    #[test]
+    fn plain_text_export_preserves_multilingual_content_and_action_states() {
+        check_text_export("txt", false);
+    }
+}

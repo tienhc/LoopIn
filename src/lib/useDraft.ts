@@ -6,6 +6,10 @@ import type { IpcError } from "../types/meeting";
 type TextControl = HTMLInputElement | HTMLTextAreaElement;
 const pendingFlushes = new Set<() => Promise<boolean>>();
 
+export function isImeKey(event: globalThis.KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 export async function flushDrafts() {
   const results = await Promise.all([...pendingFlushes].map((flush) => flush()));
   return results.every(Boolean);
@@ -16,7 +20,7 @@ export function useComposition<T extends TextControl>(onEnd?: (value: string) =>
   return {
     composing,
     active: (event: KeyboardEvent<T> | FocusEvent<T>) =>
-      composing.current || ("isComposing" in event.nativeEvent && event.nativeEvent.isComposing),
+      composing.current || ("keyCode" in event.nativeEvent && isImeKey(event.nativeEvent)),
     onCompositionStart: () => { composing.current = true; },
     onCompositionEnd: (event: CompositionEvent<T>) => {
       composing.current = false;

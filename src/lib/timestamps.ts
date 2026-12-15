@@ -1,3 +1,6 @@
+import type { UiLanguage } from "../types/meeting";
+import { formatDuration } from "./format";
+
 export function timestampMs(value: string): number | null {
   const match = /^\[(?:(\d{2,}):)?([0-5]\d):([0-5]\d)\]$/.exec(value);
   if (!match) return null;
@@ -6,4 +9,8 @@ export function timestampMs(value: string): number | null {
 }
 
 export const timestampPattern = () => /\[(?:\d{2,}:)?[0-5]\d:[0-5]\d\]/g;
+
+export function formatTimestamp(ms: number, locale: UiLanguage): string {
+  return `[${formatDuration(ms, locale)}]`;
+}
 

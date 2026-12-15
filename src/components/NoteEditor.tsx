@@ -5,9 +5,8 @@ import remarkGfm from "remark-gfm";
 import { BookmarkPlus, Bold, Clock3, Heading2, ListChecks, X } from "lucide-react";
 import { useTranslation } from "../i18n";
 import { templateIds, templates, type TemplateId } from "../i18n/templates";
-import { formatDuration } from "../lib/format";
-import { timestampMs, timestampPattern } from "../lib/timestamps";
-import { useComposition, useDraft, useTextDraft } from "../lib/useDraft";
+import { formatTimestamp, timestampMs, timestampPattern } from "../lib/timestamps";
+import { isImeKey, useComposition, useDraft, useTextDraft } from "../lib/useDraft";
 import { formatIpcError, normalizeIpcError, tauriApi } from "../services/tauriApi";
 import { recorderService } from "../services/recorderService";
 import { useMeetingStore } from "../store/useMeetingStore";
@@ -88,7 +87,7 @@ export function NoteEditor({ meeting }: { meeting: Meeting }) {
   }
 
   function insertTime() {
-    edit("[" + formatDuration(clock(), language) + "] ");
+    edit(formatTimestamp(clock(), language) + " ");
   }
 
   async function addBookmark() {
@@ -123,7 +122,7 @@ export function NoteEditor({ meeting }: { meeting: Meeting }) {
   return (
     <section className="meeting-panel notes-panel" aria-label={t.noteEditor.title}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || notes.ime.composing.current ||
+        if (isImeKey(event.nativeEvent) || notes.ime.composing.current ||
             title.ime.composing.current || tagIme.composing.current || !event.ctrlKey || event.altKey || event.shiftKey) return;
         const key = event.key.toLowerCase();
         if (key === "t" || key === "b") {

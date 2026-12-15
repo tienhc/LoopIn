@@ -520,18 +520,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Chromium media fixtures in MEETLITE_TEST_MEDIA"]
     fn chromium_screen_and_audio_fixtures() {
-        let Some(fixtures) = std::env::var_os("MEETLITE_TEST_MEDIA") else {
-            return;
-        };
+        let fixtures = std::env::var_os("MEETLITE_TEST_MEDIA")
+            .expect("set MEETLITE_TEST_MEDIA to the fixture directory");
         let dir = Path::new(&fixtures);
         let fixture = dir.join("screen.webm");
         let length = std::fs::metadata(&fixture).unwrap().len();
+        let output = tempfile::tempdir().unwrap();
         for (name, limit) in [("complete.webm", length), ("recovered.webm", length - 71)] {
-            let target = dir.join(name);
-            if target.is_file() {
-                std::fs::remove_file(&target).unwrap();
-            }
+            let target = output.path().join(name);
             let duration = make_seekable_webm(&fixture, &target, limit).unwrap();
             assert!((1600..=2800).contains(&duration));
         }
