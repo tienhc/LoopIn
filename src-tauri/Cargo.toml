@@ -42,3 +42,10 @@ rtrb = "=0.3.3"
 rubato = { version = "=0.16.2", default-features = false }
 webview2-com = "=0.39.1"
 windows-core = "=0.62.2"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"
+panic = "abort"

@@ -47,7 +47,12 @@
     ],
     "windows": {
       "webviewInstallMode": {
-        "type": "offlineInstaller"
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English", "Vietnamese", "Japanese"],
+        "displayLanguageSelector": true
       }
     }
   }

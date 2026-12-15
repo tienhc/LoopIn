@@ -40,20 +40,46 @@ Use **Transcribe with Whisper** on a saved recording and choose automatic langua
 
 The workspace offers Markdown and plain-text exports through the Windows Save Dialog. **PDF** saves the prepared minutes directly through WebView2. **Print** opens the print dialog and can also be used with a PDF printer. [WebView2 printing](https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/print)
 
-## Verify and build Windows installers
+## Verify the project
 
 ```powershell
 npx --no-install tsc --noEmit
+npm test
 npm run build
 Push-Location src-tauri
 cargo check
+cargo test
 Pop-Location
-npm run tauri build
 ```
 
-For a release with built-in Google sign-in, set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the build process environment before running `npm run tauri build`. Packaged builds can also read those variables from the process environment. The repository’s debug `.env` loader is disabled in release builds.
+## Distribution & Production Release
 
-The Tauri build writes NSIS and MSI installers under `src-tauri/target/release/bundle/`. The Windows bundle configuration includes the offline WebView2 installer. [Tauri Windows installers](https://v2.tauri.app/distribute/windows-installer/)
+### Publish the Google OAuth consent screen
+
+1. In the release Google Cloud project, enable the Google Drive API and create a **Desktop app** OAuth client. In **Google Auth Platform**, complete **Branding** with MeetLite's app details and support information. Under **Data Access**, declare `openid`, `email`, `profile`, and `https://www.googleapis.com/auth/drive.file`.
+2. For public distribution, open **Audience**, select **External**, choose **Publish app**, and confirm that the publishing status reads **In production**. Complete any verification Google requests in **Verification Center**. Test sign-in with a Google account outside the testing list. [Google Auth Platform audience settings](https://support.google.com/cloud/answer/15549945) · [Google OAuth production readiness](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview)
+
+### Build the installers
+
+From the repository root, run the following in PowerShell. Paste the release Desktop app client values when prompted, or inject the same two environment variables from your CI secret store before calling the helper.
+
+```powershell
+npm ci
+$env:GOOGLE_CLIENT_ID = Read-Host 'Google Desktop client ID'
+$env:GOOGLE_CLIENT_SECRET = [System.Net.NetworkCredential]::new('', (Read-Host 'Google Desktop client secret' -AsSecureString)).Password
+.\scripts\build-release.ps1
+```
+
+Rust reads these values when compiling the release binary. The `.env` loader runs only in debug builds. Installed copies can use the embedded Desktop app client credentials without any local setup. MeetLite stores the OAuth tokens it receives at sign-in and the AI keys users enter in Windows Credential Manager.
+
+The helper runs the TypeScript check and both test suites before invoking Tauri. It prints the full path and size in bytes of `MeetLite_0.1.0_x64-setup.exe`. By default, the helper puts the `.exe` in `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/` and the `.msi` alongside it under `bundle/msi/`. The NSIS wizard offers English, Vietnamese, and Japanese and lets the user choose the installation directory. Both installers need internet access to download WebView2 on machines where the runtime is missing. [Tauri Windows installers](https://v2.tauri.app/distribute/windows-installer/)
+
+### Verify the NSIS installer in Windows Sandbox
+
+1. Enable **Windows Sandbox** on a supported Windows edition and open a fresh session with networking enabled. Copy only the generated `*-setup.exe` into the sandbox. A read-only mapped folder is another way to share it. [Install Windows Sandbox](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-install/) · [Configure Windows Sandbox](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file)
+2. Run the installer interactively. Check the language selector and choose a custom directory writable by the current user. Confirm MeetLite launches from that directory without development tools or a `.env` file. Repeat in a fresh session for each installer language.
+3. Create a meeting, save notes, record and play back a short clip where the sandbox exposes the required devices, then restart MeetLite and confirm the meeting is still present. Sign in with a release test account, sync the sample meeting, and confirm it appears in Drive. Check that Windows **Installed apps** can uninstall MeetLite.
+4. If WebView2 is already present in the sandbox, repeat the install on a clean Windows 10 VM without the runtime and with internet access. Confirm setup downloads and installs WebView2 and that MeetLite launches afterward.
 
 ## Project references
 
