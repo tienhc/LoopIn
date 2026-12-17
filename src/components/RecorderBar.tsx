@@ -1,18 +1,22 @@
-import { AudioLines, Circle, FolderOpen, Mic, MicOff, Monitor, Pause, Play, Square, Volume2, VolumeX, X } from "lucide-react";
+import { isTauri } from "@tauri-apps/api/core";
+import {
+  AudioLines, Circle, FolderOpen, Mic, MicOff, Monitor, Pause, PictureInPicture2, Play,
+  SlidersHorizontal, Square, Volume2, VolumeX, X,
+} from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "../i18n";
 import { formatDuration } from "../lib/format";
+import { buildHudSnapshot } from "../lib/hudSnapshot";
 import { recorderService, useRecorder, type CaptureMode } from "../services/recorderService";
-import { formatIpcError, normalizeIpcError, tauriApi } from "../services/tauriApi";
-import { useMeetingStore } from "../store/useMeetingStore";
-import type { IpcError, Meeting, SpokenLanguage } from "../types/meeting";
+import { formatIpcError, formatLiveSpeechError, tauriApi } from "../services/tauriApi";
+import { useAuthStore } from "../store/useAuthStore";
+import type { Meeting } from "../types/meeting";
 
 const modes = [
   { id: "screen", label: "screen", icon: Monitor },
   { id: "wasapi", label: "audio", icon: AudioLines },
   { id: "import", label: "importAudio", icon: FolderOpen },
 ] as const;
-const languages = ["vi-VN", "en-US", "ja-JP"] as const;
 
 function InputLevel({ channel, enabled }: { channel: "mic" | "system"; enabled: boolean }) {
   const { t } = useTranslation();
@@ -24,7 +28,7 @@ function InputLevel({ channel, enabled }: { channel: "mic" | "system"; enabled: 
   return <div className="input-level">
     <button type="button" className="icon-button" disabled={!enabled} aria-pressed={gain.muted}
       aria-label={muteLabel} title={muteLabel} onClick={() => recorderService.setGain(channel, { muted: !gain.muted })}>
-      <Icon size={17} aria-hidden="true" />
+      <Icon size={15} aria-hidden="true" />
     </button>
     <div>
       <label>{name}<input type="range" min="0" max="1" step="0.01" disabled={!enabled}
@@ -35,7 +39,7 @@ function InputLevel({ channel, enabled }: { channel: "mic" | "system"; enabled: 
   </div>;
 }
 
-export function RecorderBar({ meeting }: { meeting: Meeting }) {
+export function RecorderBar({ meeting, onClose }: { meeting: Meeting; onClose?: () => void }) {
   const { t, language } = useTranslation();
   const mode = useRecorder((state) => state.mode);
   const status = useRecorder((state) => state.status);
@@ -44,10 +48,11 @@ export function RecorderBar({ meeting }: { meeting: Meeting }) {
   const systemHint = useRecorder((state) => state.systemHint);
   const pendingTransport = useRecorder((state) => state.pendingTransport);
   const error = useRecorder((state) => state.meetingId === meeting.card.id ? state.error : null);
+  const speechError = useRecorder((state) => state.meetingId === meeting.card.id ? state.speechError : null);
   const speechEnabled = useRecorder((state) => state.speechEnabled);
+  const auth = useAuthStore((state) => state.auth);
   const elapsed = useRecorder((state) => Math.floor(state.elapsedMs / 1000) * 1000);
-  const [languagePending, setLanguagePending] = useState(false);
-  const [languageError, setLanguageError] = useState<IpcError | null>(null);
+  const [audioOpen, setAudioOpen] = useState(false);
   const [hideMicIssue, setHideMicIssue] = useState(false);
 
   const occupied = status !== "idle";
@@ -58,87 +63,97 @@ export function RecorderBar({ meeting }: { meeting: Meeting }) {
     window: t.recorder.surfaceWindow, monitor: t.recorder.surfaceMonitor,
     browser: t.recorder.surfaceBrowser, unknown: t.recorder.surfaceUnknown,
   })[source.surface] : null;
+  const showAudioMixers = mode !== "import" && (active || audioOpen);
 
-  async function changeLanguage(value: SpokenLanguage) {
-    const change = { field: "spoken_language", value } as const;
-    setLanguagePending(true);
-    setLanguageError(null);
-    try {
-      const saved = await tauriApi.update_meeting({ meetingId: meeting.card.id, change });
-      useMeetingStore.getState().applyChange(change, saved);
-      recorderService.setLanguage(meeting.card.id, value);
-    } catch (error) {
-      setLanguageError(normalizeIpcError(error));
-    } finally {
-      setLanguagePending(false);
-    }
-  }
-
-  if (meeting.media && !error) return null;
-  const failure = languageError ?? error;
   return (
-    <section className="meeting-panel recorder-panel" aria-label={t.mediaPlayer.title}>
-      {failure && <div className="workspace-hint recorder-warning" role="status">
-        <span>{formatIpcError(failure, t, language)}</span>
+    <section className="recorder-bar" data-live={occupied ? "true" : "false"} aria-label={t.mediaPlayer.title}>
+      {error && <div className="workspace-hint recorder-warning" role="status">
+        <span>{formatIpcError(error, t, language)}</span>
         <button type="button" className="icon-button" aria-label={t.common.dismiss}
-          onClick={() => { setLanguageError(null); useRecorder.setState({ error: null }); }}><X size={15} aria-hidden="true" /></button>
+          onClick={() => useRecorder.setState({ error: null })}><X size={15} aria-hidden="true" /></button>
       </div>}
-      {!meeting.media && <>
-        <div className="recorder-options">
+      <div className="recorder-toolbar">
+        {!active ? <>
           <div className="segments">
             {modes.map(({ id, icon: Icon, label }) => <button type="button" key={id}
               aria-pressed={mode === id} disabled={occupied}
-              onClick={() => recorderService.setMode(id satisfies CaptureMode)}><Icon size={15} aria-hidden="true" />{t.recorder[label]}</button>)}
+              onClick={() => recorderService.setMode(id satisfies CaptureMode)}><Icon size={14} aria-hidden="true" />{t.recorder[label]}</button>)}
           </div>
-          {mode !== "import" && <label className="select-label">{t.settings.spokenLanguage}
-            <select value={meeting.card.spokenLanguage} disabled={languagePending || status === "starting" || status === "saving"}
-              onChange={(event) => void changeLanguage(event.currentTarget.value as SpokenLanguage)}>
-              {languages.map((code) => <option value={code} key={code} lang={code}>{t.spokenLanguageNames[code]}</option>)}
-            </select>
-          </label>}
-        </div>
-        <div className="recorder-transport">
-          {active ? <>
-            <button className="secondary-button" type="button" disabled={pendingTransport || status === "paused" && Boolean(source?.ended) && !source?.hasSystemAudio && source?.micIssue !== null}
-              onClick={() => void recorderService.togglePause()}>
-              {status === "paused" ? <Play size={16} aria-hidden="true" /> : <Pause size={16} aria-hidden="true" />}
-              {status === "paused" ? t.recorder.resume : t.recorder.pause}
-            </button>
-            <button type="button" className="danger-button" onClick={() => void recorderService.stop()}>
-              <Square size={15} fill="currentColor" aria-hidden="true" />{t.recorder.stop}
-            </button>
-            {mode === "screen" && <button type="button" className="secondary-button" disabled={switching}
-              onClick={() => void recorderService.switchAppWindow()}>{source?.ended ? t.audioWarnings.reselectWindow : t.recorder.switchWindow}</button>}
-          </> : <button className="primary-button" type="button" disabled={occupied || languagePending}
+          <button className="primary-button compact-button" type="button" disabled={occupied}
             onClick={() => { setHideMicIssue(false); void recorderService.start(meeting); }}>
-            {mode === "import" ? <FolderOpen size={16} aria-hidden="true" /> : <Circle size={15} fill="currentColor" aria-hidden="true" />}
+            {mode === "import" ? <FolderOpen size={14} aria-hidden="true" /> : <Circle size={12} fill="currentColor" aria-hidden="true" />}
             {status === "saving" ? t.recorder.saving : status === "starting" ? t.recorder.starting
               : mode === "import" ? t.recorder.importAudio : t.recorder.start}
-          </button>}
-          {mode !== "import" && <output className="elapsed recorder-clock" data-active={status === "recording"}>{clock}</output>}
+          </button>
+          <div className="ml-auto flex-row-gap">
+            {mode !== "import" && (
+              <button type="button" className="ghost-button" aria-expanded={audioOpen}
+                onClick={() => setAudioOpen((value) => !value)}>
+                <SlidersHorizontal size={14} aria-hidden="true" />
+                <span>{t.recorder.audioOptions}</span>
+                {speechEnabled && <span className="status-dot" data-status="synced" aria-hidden="true" />}
+              </button>
+            )}
+            {onClose && !occupied && (
+              <button type="button" className="icon-button" aria-label={t.common.dismiss} title={t.common.dismiss}
+                onClick={onClose}>
+                <X size={15} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </> : <>
+          <span className="live-indicator" data-active={status === "recording"} aria-hidden="true" />
+          <output className="elapsed recorder-clock" data-active={status === "recording"}>{clock}</output>
+          <button className="secondary-button compact-button" type="button"
+            disabled={pendingTransport || status === "paused" && Boolean(source?.ended) && !source?.hasSystemAudio && source?.micIssue !== null}
+            onClick={() => void recorderService.togglePause()}>
+            {status === "paused" ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
+            {status === "paused" ? t.recorder.resume : t.recorder.pause}
+          </button>
+          <button type="button" className="danger-button compact-button" onClick={() => void recorderService.stop()}>
+            <Square size={13} fill="currentColor" aria-hidden="true" />{t.recorder.stop}
+          </button>
+          {mode === "screen" && <button type="button" className="ghost-button" disabled={switching}
+            onClick={() => void recorderService.switchAppWindow()}>{source?.ended ? t.audioWarnings.reselectWindow : t.recorder.switchWindow}</button>}
           {source && !source.ended && <span className="source-badge" title={t.recorder.activeSource + " · " + source.label}>
-            <Monitor size={15} aria-hidden="true" />{surface}{source.label ? " · " + source.label : ""}
+            <Monitor size={13} aria-hidden="true" />{surface}{source.label ? " · " + source.label : ""}
           </span>}
-        </div>
-        {mode !== "import" && <div className="recorder-audio">
-          <InputLevel channel="mic" enabled={status !== "saving"} />
-          <InputLevel channel="system" enabled={status !== "saving"} />
-          {recorderService.isSupported && <label className="speech-option" title={t.transcript.consent}>
-            <input type="checkbox" checked={speechEnabled} onChange={(event) => {
-              const enabled = event.currentTarget.checked;
-              if (!enabled || window.confirm(t.transcript.consent)) recorderService.setSpeech(enabled);
-            }} />{t.transcript.live}
-          </label>}
-        </div>}
-        {systemHint && <div className="workspace-hint recorder-warning" role="status">
-          <span>{t.audioWarnings.noSystemAudio}</span><button type="button" className="icon-button" aria-label={t.common.dismiss}
-            onClick={() => useRecorder.setState({ systemHint: false })}><X size={15} aria-hidden="true" /></button>
-        </div>}
-        {source?.micIssue && !hideMicIssue && <div className="workspace-hint recorder-warning" role="status">
-          <span>{t.audioWarnings[source.micIssue]}</span><button type="button" className="icon-button" aria-label={t.common.dismiss}
-            onClick={() => setHideMicIssue(true)}><X size={15} aria-hidden="true" /></button>
-        </div>}
-      </>}
+          {isTauri() && (mode === "screen" || mode === "wasapi") && (
+            <button type="button" className="icon-button hud-reopen-btn ml-auto"
+              aria-label={t.recorder.hudShow} title={t.recorder.hudShow}
+              onClick={() => {
+                const state = useRecorder.getState();
+                void tauriApi.hudSyncState(buildHudSnapshot(state, meeting.card.title, { visible: true, forceShow: true }))
+                  .catch(() => {});
+              }}>
+              <PictureInPicture2 size={14} aria-hidden="true" />
+            </button>
+          )}
+        </>}
+      </div>
+      {showAudioMixers && <div className="recorder-audio">
+        <InputLevel channel="mic" enabled={status !== "saving"} />
+        <InputLevel channel="system" enabled={status !== "saving"} />
+        {recorderService.isSupported && <label className="speech-option" title={t.transcript.consent}>
+          <input type="checkbox" checked={speechEnabled} onChange={(event) => {
+            const enabled = event.currentTarget.checked;
+            if (!enabled || window.confirm(t.transcript.consent)) recorderService.setSpeech(enabled);
+          }} />{t.transcript.live}
+        </label>}
+      </div>}
+      {systemHint && <div className="workspace-hint recorder-warning" role="status">
+        <span>{t.audioWarnings.noSystemAudio}</span><button type="button" className="icon-button" aria-label={t.common.dismiss}
+          onClick={() => useRecorder.setState({ systemHint: false })}><X size={15} aria-hidden="true" /></button>
+      </div>}
+      {source?.micIssue && !hideMicIssue && <div className="workspace-hint recorder-warning" role="status">
+        <span>{t.audioWarnings[source.micIssue]}</span><button type="button" className="icon-button" aria-label={t.common.dismiss}
+          onClick={() => setHideMicIssue(true)}><X size={15} aria-hidden="true" /></button>
+      </div>}
+      {speechError && <div className="workspace-hint recorder-warning" role="status">
+        <span>{formatLiveSpeechError(speechError, t, language, auth?.status === "signed_in")}</span>
+        <button type="button" className="icon-button" aria-label={t.common.dismiss}
+          onClick={() => useRecorder.setState({ speechError: null })}><X size={15} aria-hidden="true" /></button>
+      </div>}
     </section>
   );
 }

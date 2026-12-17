@@ -1,7 +1,7 @@
 use crate::db::Database;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use tauri::{State, WebviewWindow};
+use tauri::{Emitter, Manager, State, WebviewWindow};
 
 pub type Result<T> = std::result::Result<T, IpcError>;
 pub type Ms = u64;
@@ -32,6 +32,8 @@ pub enum ErrorKey {
     Timeout,
     KeyMissing,
     ProviderRejected,
+    GeminiApiDisabled,
+    NoSpeechDetected,
     InvalidResponse,
     RateLimited,
     Network,
@@ -69,6 +71,9 @@ impl IpcError {
             self.message_key,
             ErrorKey::Network | ErrorKey::Timeout | ErrorKey::RateLimited
         )
+    }
+    pub fn is_no_speech(&self) -> bool {
+        matches!(self.message_key, ErrorKey::NoSpeechDetected)
     }
     pub fn sequence(expected_sequence: u32) -> Self {
         Self {
@@ -140,7 +145,7 @@ wire_enum!(SyncStatus { LocalOnly => "local_only", Syncing => "syncing", Synced 
 wire_enum!(SegmentSource { Live => "live", Whisper => "whisper" });
 wire_enum!(SearchField { Title => "title", Tags => "tags", Notes => "notes", Transcript => "transcript" });
 wire_enum!(AiProvider { Custom => "custom", Openai => "openai", Groq => "groq", Gemini => "gemini" });
-wire_enum!(WhisperProvider { Openai => "openai", Groq => "groq" });
+wire_enum!(WhisperProvider { Openai => "openai", Groq => "groq", Gemini => "gemini" });
 wire_enum!(ExportFormat { Md => "md", Txt => "txt", Pdf => "pdf" });
 
 impl From<UiLanguage> for SegmentLanguage {
@@ -175,8 +180,34 @@ macro_rules! dto {
 
 dto! {
     GoogleLoginInput { ui_lang: UiLanguage }
+    StorageInfo { data_dir: String, recordings_dir: String, images_dir: String }
+    OpenStorageInput {
+        #[serde(deserialize_with = "required_nullable")] meeting_id: Option<String>,
+        #[serde(default)] recording_id: Option<String>,
+    }
+    SavedImage { file_name: String, markdown_url: String }
+    DriveFolder { id: String, name: String }
+    DriveListFoldersInput { #[serde(deserialize_with = "required_nullable")] parent_id: Option<String> }
+    DriveFolderList { parent: DriveFolder, folders: Vec<DriveFolder> }
+    DriveCreateFolderInput { #[serde(deserialize_with = "required_nullable")] parent_id: Option<String>, name: String }
+    DriveTargetFolderInput {
+        #[serde(deserialize_with = "required_nullable")] folder_id: Option<String>,
+        #[serde(deserialize_with = "required_nullable")] folder_name: Option<String>,
+    }
+    DriveSyncInput {
+        meeting_id: String,
+        #[serde(default)] target_folder_id: Option<String>,
+        #[serde(default)] target_folder_name: Option<String>,
+        #[serde(default)] save_as_default: bool,
+    }
     KeyRef { provider: AiProvider }
-    TranscribeInput { meeting_id: String, provider: WhisperProvider, language: WhisperLanguage }
+    TranscribeInput {
+        meeting_id: String,
+        provider: WhisperProvider,
+        language: WhisperLanguage,
+        #[serde(default)] recording_id: Option<String>,
+        #[serde(default)] retranscribe_all: bool,
+    }
     SummaryInput { meeting_id: String, provider: AiProvider, language: SummaryLanguage }
     ExportInput { meeting_id: String, format: ExportFormat, expected_updated_at: Ms }
     ExportResult { format: ExportFormat, file_name: String }
@@ -185,7 +216,16 @@ dto! {
     FinalizeScreenInput { session_id: String, chunk_count: u32, active_ms: Ms }
     RecordingSession { meeting_id: String, session_id: String, state: SessionState, active_ms: Ms }
     ChunkAck { next_sequence: u32, bytes_committed: u64 }
-    SavedRecording { meeting: MeetingCard, media: Media }
+    RecordingClip {
+        id: String,
+        meeting_id: String,
+        sort_order: u32,
+        recording_mode: RecordingMode,
+        media: Media,
+        duration_ms: Ms,
+        created_at: Ms,
+    }
+    SavedRecording { meeting: MeetingCard, media: Media, recording: RecordingClip }
     StartWasapiInput { meeting_id: String, session_id: String, loopback: bool, mic: bool }
     WasapiStarted { session: RecordingSession, loopback: bool, mic: bool }
     WasapiLevelEvent { session_id: String, active_ms: Ms, mic_rms: Option<f32>,
@@ -205,25 +245,60 @@ dto! {
     SearchHit { meeting: MeetingCard, field: SearchField }
     SearchPage { items: Vec<SearchHit>, next_cursor: Option<SearchCursor> }
     Media { playback_path: Option<String>, mime: MediaMime }
-    AiSummary { language: UiLanguage, executive_summary: String, key_decisions: Vec<String> }
+    RecordingSummary { recording_id: String, summary: String }
+    AiSummary {
+        language: UiLanguage,
+        executive_summary: String,
+        key_decisions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] recording_summaries: Vec<RecordingSummary>,
+    }
     Meeting {
-        card: MeetingCard, media: Option<Media>, notes_markdown: String, ai_summary: Option<AiSummary>,
-        last_synced_at: Option<Ms>, transcript_segments: Vec<TranscriptSegment>,
-        bookmarks: Vec<Bookmark>, action_items: Vec<ActionItem>,
+        card: MeetingCard,
+        media: Option<Media>,
+        #[serde(default)] recordings: Vec<RecordingClip>,
+        notes_markdown: String,
+        ai_summary: Option<AiSummary>,
+        last_synced_at: Option<Ms>,
+        transcript_segments: Vec<TranscriptSegment>,
+        bookmarks: Vec<Bookmark>,
+        action_items: Vec<ActionItem>,
     }
     CreateMeetingInput { id: String, title: String, spoken_language: SpokenLanguage }
     UpdateMeetingInput { meeting_id: String, change: MeetingChange }
-    LiveSegmentInput { id: String, start_ms: Ms, end_ms: Ms, text: String, language: UiLanguage }
+    LiveSegmentInput {
+        id: String,
+        start_ms: Ms,
+        end_ms: Ms,
+        text: String,
+        language: UiLanguage,
+        #[serde(default)] recording_id: Option<String>,
+    }
     SaveSegmentsInput { meeting_id: String, segments: Vec<LiveSegmentInput> }
     TranscriptSegment {
-        id: String, meeting_id: String, start_ms: Ms, end_ms: Ms, text: String,
-        source: SegmentSource, language: SegmentLanguage,
+        id: String,
+        meeting_id: String,
+        #[serde(default)] recording_id: Option<String>,
+        start_ms: Ms,
+        end_ms: Ms,
+        text: String,
+        source: SegmentSource,
+        language: SegmentLanguage,
     }
     BookmarkInput {
-        id: String, meeting_id: String, timestamp_ms: Ms,
+        id: String,
+        meeting_id: String,
+        timestamp_ms: Ms,
         #[serde(deserialize_with = "required_nullable")] label: Option<String>,
+        #[serde(default)] recording_id: Option<String>,
     }
-    Bookmark { id: String, meeting_id: String, timestamp_ms: Ms, label: Option<String>, created_at: Ms }
+    Bookmark {
+        id: String,
+        meeting_id: String,
+        #[serde(default)] recording_id: Option<String>,
+        timestamp_ms: Ms,
+        label: Option<String>,
+        created_at: Ms,
+    }
     ActionItem {
         id: String, meeting_id: String, text: String,
         #[serde(deserialize_with = "required_nullable")] assignee: Option<String>,
@@ -289,6 +364,25 @@ pub fn check_window(window: &WebviewWindow) -> Result<()> {
     Ok(())
 }
 
+pub fn check_editor_window(window: &WebviewWindow) -> Result<()> {
+    let label = window.label();
+    if label != "main" && label != crate::hud::HUD_LABEL {
+        return Err(ErrorKey::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+fn emit_other_window<S: Serialize + Clone>(window: &WebviewWindow, event: &str, payload: S) {
+    let target = if window.label() == crate::hud::HUD_LABEL {
+        "main"
+    } else {
+        crate::hud::HUD_LABEL
+    };
+    if window.app_handle().get_webview_window(target).is_some() {
+        let _ = window.app_handle().emit_to(target, event, payload);
+    }
+}
+
 macro_rules! command {
     ($name:ident, $input:ty, $out:ty) => {
         #[tauri::command]
@@ -307,25 +401,88 @@ macro_rules! command {
 }
 
 command!(list_meetings, ListInput, MeetingPage);
-command!(get_meeting, MeetingRef, Meeting);
 command!(create_meeting, CreateMeetingInput, Meeting);
-command!(update_meeting, UpdateMeetingInput, Meeting);
 command!(delete_meeting, MeetingRef, ());
+command!(delete_recording, ChildRef, Meeting);
 command!(search_meetings, SearchInput, SearchPage);
 command!(
     save_transcript_segments,
     SaveSegmentsInput,
     Vec<TranscriptSegment>
 );
-command!(upsert_bookmark, BookmarkInput, Bookmark);
 command!(delete_bookmark, ChildRef, ());
 command!(upsert_action_item, ActionItem, ActionItem);
 command!(delete_action_item, ChildRef, ());
-command!(set_setting, SettingInput, Settings);
+
+#[tauri::command]
+pub async fn get_meeting(
+    window: WebviewWindow,
+    s: State<'_, Database>,
+    input: Option<Value>,
+) -> Result<Meeting> {
+    check_editor_window(&window)?;
+    let input: MeetingRef =
+        serde_json::from_value(input.unwrap_or(Value::Null)).map_err(|_| ErrorKey::InvalidInput)?;
+    s.run(move |connection, recordings| Database::get_meeting(connection, recordings, input))
+        .await
+}
+
+#[tauri::command]
+pub async fn update_meeting(
+    window: WebviewWindow,
+    s: State<'_, Database>,
+    input: Option<Value>,
+) -> Result<Meeting> {
+    check_editor_window(&window)?;
+    let input: UpdateMeetingInput =
+        serde_json::from_value(input.unwrap_or(Value::Null)).map_err(|_| ErrorKey::InvalidInput)?;
+    if window.label() == crate::hud::HUD_LABEL
+        && !matches!(input.change, MeetingChange::NotesMarkdown { .. })
+    {
+        return Err(ErrorKey::PermissionDenied.into());
+    }
+    let result = s
+        .run(move |connection, recordings| Database::update_meeting(connection, recordings, input))
+        .await?;
+    emit_other_window(&window, "meeting:updated", result.clone());
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn upsert_bookmark(
+    window: WebviewWindow,
+    s: State<'_, Database>,
+    input: Option<Value>,
+) -> Result<Bookmark> {
+    check_editor_window(&window)?;
+    let input: BookmarkInput =
+        serde_json::from_value(input.unwrap_or(Value::Null)).map_err(|_| ErrorKey::InvalidInput)?;
+    let result = s
+        .run(move |connection, recordings| Database::upsert_bookmark(connection, recordings, input))
+        .await?;
+    emit_other_window(&window, "meeting:bookmark-updated", result.clone());
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn set_setting(
+    window: WebviewWindow,
+    s: State<'_, Database>,
+    input: Option<Value>,
+) -> Result<Settings> {
+    check_window(&window)?;
+    let input: SettingInput =
+        serde_json::from_value(input.unwrap_or(Value::Null)).map_err(|_| ErrorKey::InvalidInput)?;
+    let result = s
+        .run(move |connection, recordings| Database::set_setting(connection, recordings, input))
+        .await?;
+    emit_other_window(&window, "settings:updated", result.clone());
+    Ok(result)
+}
 
 #[tauri::command]
 pub async fn get_settings(window: WebviewWindow, s: State<'_, Database>) -> Result<Settings> {
-    check_window(&window)?;
+    check_editor_window(&window)?;
     s.run(|connection, _| {
         let tx = connection.transaction()?;
         let settings = Database::get_settings(&tx)?;
@@ -333,4 +490,85 @@ pub async fn get_settings(window: WebviewWindow, s: State<'_, Database>) -> Resu
         Ok(settings)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn get_storage_info(window: WebviewWindow, s: State<'_, Database>) -> Result<StorageInfo> {
+    check_editor_window(&window)?;
+    Ok(StorageInfo {
+        data_dir: s.data_dir().to_string_lossy().into_owned(),
+        recordings_dir: s.recordings_dir().to_string_lossy().into_owned(),
+        images_dir: s.images_dir().to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+pub async fn open_local_storage(
+    window: WebviewWindow,
+    s: State<'_, Database>,
+    input: Option<Value>,
+) -> Result<String> {
+    use crate::db::{media, validation};
+    use rusqlite::OptionalExtension;
+    use tauri_plugin_opener::OpenerExt;
+
+    check_window(&window)?;
+    let input: OpenStorageInput =
+        serde_json::from_value(input.unwrap_or(Value::Null)).map_err(|_| ErrorKey::InvalidInput)?;
+    if let Some(meeting_id) = input.meeting_id {
+        validation::id(&meeting_id)?;
+        let recording_id = input.recording_id;
+        if let Some(rid) = recording_id.as_deref() {
+            validation::id(rid)?;
+        }
+        let target = s
+            .run(move |db, root| {
+                let row: Option<(Option<String>, Option<String>)> = if let Some(rid) = recording_id {
+                    db.query_row(
+                        "SELECT media_path, media_mime FROM meeting_recordings WHERE id = ?1 AND meeting_id = ?2",
+                        rusqlite::params![rid, meeting_id],
+                        |row| Ok((Some(row.get(0)?), Some(row.get(1)?))),
+                    )
+                    .optional()?
+                } else {
+                    db.query_row(
+                        "SELECT media_path, media_mime FROM meeting_recordings WHERE meeting_id = ?1 ORDER BY sort_order DESC, created_at DESC, id DESC LIMIT 1",
+                        [&meeting_id],
+                        |row| Ok((Some(row.get(0)?), Some(row.get(1)?))),
+                    )
+                    .optional()?
+                    .or_else(|| {
+                        db.query_row(
+                            "SELECT media_path, media_mime FROM meetings WHERE id = ?1",
+                            [&meeting_id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                    })
+                };
+                let Some((Some(path), Some(mime_text))) = row else {
+                    return Ok(None);
+                };
+                let Ok(mime) = serde_json::from_value::<MediaMime>(Value::String(mime_text)) else {
+                    return Ok(None);
+                };
+                Ok(media::playback_path(root, &path, mime))
+            })
+            .await?;
+        if let Some(path) = target {
+            window
+                .opener()
+                .reveal_item_in_dir(&path)
+                .map_err(|_| ErrorKey::DiskIo)?;
+            return Ok(path);
+        }
+    }
+    let data_dir = s.data_dir().to_string_lossy().into_owned();
+    window
+        .opener()
+        .open_path(data_dir.clone(), None::<&str>)
+        .map_err(|_| ErrorKey::DiskIo)?;
+    Ok(data_dir)
 }

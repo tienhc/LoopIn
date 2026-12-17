@@ -1,6 +1,6 @@
 ---
 name: tauri-v2-desktop
-description: Implement or review MeetLite's Tauri v2 configuration, Windows WebView2 capture, recording IPC, local media playback, and NSIS or MSI packaging.
+description: Implement or review LoopIn's Tauri v2 configuration, Windows WebView2 capture, recording IPC, local media playback, and NSIS or MSI packaging.
 ---
 
 # Tauri v2 desktop

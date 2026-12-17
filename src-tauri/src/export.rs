@@ -30,6 +30,8 @@ struct Copy {
     notes: String,
     bookmarks: String,
     transcript: String,
+    recording_label: String,
+    recording_summaries: String,
     md: String,
     txt: String,
     pdf: String,
@@ -110,6 +112,22 @@ fn render(meeting: &Meeting, copy: &Copy, markdown: bool) -> String {
         for decision in &summary.key_decisions {
             out.push_str(&format!("- {}\n", literal(decision)));
         }
+        if !summary.recording_summaries.is_empty() {
+            out.push_str(&format!("\n{heading}{}\n\n", copy.recording_summaries));
+            for item in &summary.recording_summaries {
+                let index = meeting
+                    .recordings
+                    .iter()
+                    .position(|rec| rec.id == item.recording_id)
+                    .map(|idx| idx + 1);
+                if let Some(num) = index {
+                    let label = copy.recording_label.replace("{n}", &num.to_string());
+                    out.push_str(&format!("- **{}**: {}\n", literal(&label), literal(&item.summary)));
+                } else {
+                    out.push_str(&format!("- {}\n", literal(&item.summary)));
+                }
+            }
+        }
         out.push('\n');
     }
     out.push_str(&format!("{heading}{}\n\n", copy.action_items));
@@ -141,7 +159,18 @@ fn render(meeting: &Meeting, copy: &Copy, markdown: bool) -> String {
         ));
     }
     out.push_str(&format!("\n{heading}{}\n\n", copy.transcript));
+    let show_recording = meeting.recordings.len() > 1;
+    let mut current_recording: Option<&str> = None;
     for segment in &meeting.transcript_segments {
+        if show_recording && segment.recording_id.as_deref() != current_recording {
+            current_recording = segment.recording_id.as_deref();
+            if let Some(idx) = current_recording
+                .and_then(|rid| meeting.recordings.iter().position(|rec| rec.id == rid))
+            {
+                let label = copy.recording_label.replace("{n}", &(idx + 1).to_string());
+                out.push_str(&format!("### {}\n\n", literal(&label)));
+            }
+        }
         out.push_str(&format!(
             "[{}] {}\n\n",
             timestamp(segment.start_ms),
@@ -298,7 +327,7 @@ pub async fn export_meeting_file(
     let path = directory.join(&base);
     let original = stamp(&path)?;
     let mut output = tempfile::Builder::new()
-        .prefix(".meetlite-")
+        .prefix(".loopin-")
         .suffix(&format!(".{extension}"))
         .tempfile_in(&directory)
         .map_err(|_| ErrorKey::DiskIo)?;
@@ -366,6 +395,7 @@ mod tests {
         meeting.bookmarks = vec![Bookmark {
             id: "00000000-0000-4000-8000-000000000002".into(),
             meeting_id: id.clone(),
+            recording_id: None,
             timestamp_ms: 258_000,
             label: Some("Quyết định 決定".into()),
             created_at: 0,
@@ -373,6 +403,7 @@ mod tests {
         meeting.transcript_segments = vec![TranscriptSegment {
             id: "00000000-0000-4000-8000-000000000003".into(),
             meeting_id: id.clone(),
+            recording_id: None,
             start_ms: 3_661_000,
             end_ms: 3_662_000,
             text: "Họp khách hàngとの打ち合わせ".into(),

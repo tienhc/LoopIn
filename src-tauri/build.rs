@@ -5,6 +5,7 @@ fn main() {
         "create_meeting",
         "update_meeting",
         "delete_meeting",
+        "delete_recording",
         "search_meetings",
         "save_transcript_segments",
         "upsert_bookmark",
@@ -29,13 +30,27 @@ fn main() {
         "google_get_auth_state",
         "drive_sync_meeting",
         "drive_pull_meetings",
+        "drive_list_folders",
+        "drive_create_folder",
+        "drive_get_target_folder",
+        "drive_set_target_folder",
         "save_api_key",
         "has_api_key",
         "delete_api_key",
         "transcribe_meeting_whisper",
+        "transcribe_live_chunk",
+        "transcribe_live_wasapi",
         "generate_meeting_summary",
         "export_meeting_file",
+        "get_storage_info",
+        "open_local_storage",
+        "save_note_image",
+        "pick_note_image",
+        "hud_sync_state",
+        "hud_ready",
+        "hud_set_expanded",
+        "hud_action",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
-        .expect("failed to generate MeetLite build metadata");
+        .expect("failed to generate LoopIn build metadata");
 }

@@ -27,6 +27,9 @@ export interface TranslationSchema {
     deleteBody: string;
     deleteLabel: string;
     offline: string;
+    openStorage: string;
+    collapseSidebar: string;
+    expandSidebar: string;
   };
   workspace: {
     emptyTitle: string;
@@ -37,6 +40,9 @@ export interface TranslationSchema {
     created: string;
     duration: string;
     status: string;
+    toggleInspector: string;
+    toggleAi: string;
+    properties: string;
   };
   searchFields: {
     title: string;
@@ -71,6 +77,15 @@ export interface TranslationSchema {
     retryRecovery: string;
     closeCapture: string;
     closeBusy: string;
+    audioOptions: string;
+    hudTitle: string;
+    hudScreen: string;
+    hudAudio: string;
+    hudNotes: string;
+    hudOpenMain: string;
+    hudHide: string;
+    hudShow: string;
+    hudDrag: string;
   };
   audioWarnings: {
     noSystemAudio: string;
@@ -79,15 +94,53 @@ export interface TranslationSchema {
     sourceEnded: string;
     reselectWindow: string;
   };
+  audioTest: {
+    title: string;
+    instructions: string;
+    testMic: string;
+    testSpeaker: string;
+    stop: string;
+    micLevel: string;
+    micWaiting: string;
+    micListening: string;
+    micDenied: string;
+    micMissing: string;
+    micFailed: string;
+    micTimeout: string;
+    micEnded: string;
+    speakerPlaying: string;
+    speakerFinished: string;
+    speakerFailed: string;
+    recording: string;
+  };
   noteEditor: {
     title: string;
     placeholder: string;
+    visual: string;
     edit: string;
     preview: string;
+    paragraph: string;
     heading: string;
+    heading1: string;
+    heading2: string;
+    heading3: string;
     bold: string;
     italic: string;
+    strikethrough: string;
+    inlineCode: string;
+    bulletList: string;
+    numberedList: string;
     checklist: string;
+    quote: string;
+    codeBlock: string;
+    table: string;
+    divider: string;
+    insertImage: string;
+    imageAlt: string;
+    pasteImageHint: string;
+    slashHint: string;
+    attachedImages: string;
+    removeImage: string;
     insertTimestamp: string;
     timestampShortcut: string;
     saved: string;
@@ -95,12 +148,29 @@ export interface TranslationSchema {
     tagsHint: string;
     seekInEditor: string;
     selectTemplate: string;
+    addBlock: string;
+    addRow: string;
+    addColumn: string;
+    removeRow: string;
+    removeColumn: string;
+    captionPlaceholder: string;
+    blockPlaceholder: string;
+    listPlaceholder: string;
+    checklistPlaceholder: string;
+    quotePlaceholder: string;
+    codePlaceholder: string;
+    headingPlaceholder: string;
+    deleteBlock: string;
+    moveUp: string;
+    moveDown: string;
+    emptyTableCell: string;
   };
   transcript: {
     title: string;
     live: string;
     postMeeting: string;
     processing: string;
+    listening: string;
     empty: string;
     unavailable: string;
     consent: string;
@@ -122,6 +192,16 @@ export interface TranslationSchema {
     seek: string;
     waveform: string;
     unavailable: string;
+    showVideo: string;
+    hideVideo: string;
+    recordingNumber: string;
+    recordingsCount: string;
+    addRecording: string;
+    deleteRecording: string;
+    deleteRecordingConfirm: string;
+    revealRecording: string;
+    transcribed: string;
+    untranscribed: string;
   };
   templates: {
     title: string;
@@ -149,12 +229,27 @@ export interface TranslationSchema {
     restore: string;
     uploadMedia: string;
     uploadMetadata: string;
+    chooseFolder: string;
+    changeFolder: string;
+    myDrive: string;
+    defaultFolder: string;
+    newFolder: string;
+    folderNamePlaceholder: string;
+    createFolder: string;
+    emptyFolder: string;
+    destination: string;
+    saveAsDefault: string;
+    syncHere: string;
+    saveFolder: string;
+    refresh: string;
   };
   aiSummary: {
     title: string;
     generate: string;
+    updateSummary: string;
     generating: string;
     executiveSummary: string;
+    recordingSummaries: string;
     keyDecisions: string;
     actionItems: string;
     assignee: string;
@@ -180,6 +275,8 @@ export interface TranslationSchema {
     baseUrl: string;
     model: string;
     custom: string;
+    localStorage: string;
+    openFolder: string;
   };
   languageButtons: {
     vi: string;

@@ -1,6 +1,6 @@
-# MeetLite SQLite schema
+# LoopIn SQLite schema
 
-Baseline migration `1`. The database is `app_local_data_dir()/meetlite.db`. Rust owns all connections and runs blocking SQLite work off the UI thread through a serialized database worker. Set `foreign_keys=ON` and `busy_timeout=5000` on every connection, and verify that `journal_mode=WAL` and `synchronous=FULL` are in effect before opening the service. Use explicit `BEGIN IMMEDIATE` transactions for mutations. Run migrations before recovery or IPC. Create the schema and insert the migration row with the current UTC millisecond timestamp in the same transaction. Refuse a newer schema version.
+Baseline migration `1`. The database is `app_local_data_dir()/LoopIn.db`. Rust owns all connections and runs blocking SQLite work off the UI thread through a serialized database worker. Set `foreign_keys=ON` and `busy_timeout=5000` on every connection, and verify that `journal_mode=WAL` and `synchronous=FULL` are in effect before opening the service. Use explicit `BEGIN IMMEDIATE` transactions for mutations. Run migrations before recovery or IPC. Create the schema and insert the migration row with the current UTC millisecond timestamp in the same transaction. Refuse a newer schema version.
 
 ## Migration 1
 

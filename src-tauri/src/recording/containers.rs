@@ -491,6 +491,313 @@ pub fn make_seekable_webm(source: &Path, target: &Path, bytes: u64) -> Result<u6
     })
 }
 
+pub struct ExtractedWebmChunk {
+    pub file: File,
+    pub size: u64,
+    pub offset_ms: u64,
+    pub duration_ms: u64,
+}
+
+fn encode_uint(value: u64) -> Vec<u8> {
+    if value == 0 {
+        return vec![0];
+    }
+    let bytes = value.to_be_bytes();
+    let start = bytes.iter().position(|&b| b != 0).unwrap_or(7);
+    bytes[start..].to_vec()
+}
+
+fn ticks_to_ms(ticks: u64, scale: u64) -> u64 {
+    ((u128::from(ticks) * u128::from(scale)) / 1_000_000) as u64
+}
+
+struct WebmAudioChunkWriter {
+    out: BufWriter<File>,
+    seg_size_pos: u64,
+    seg_data_start: u64,
+    duration_pos: u64,
+    base_ts: u64,
+    last_ts: u64,
+    current_bytes: u64,
+    has_clusters: bool,
+}
+
+impl WebmAudioChunkWriter {
+    fn open(
+        ebml_bytes: &[u8],
+        info_bytes: &[u8],
+        tracks_bytes: &[u8],
+        base_ts: u64,
+    ) -> io::Result<Self> {
+        let mut out = BufWriter::new(tempfile::tempfile()?);
+        out.write_all(ebml_bytes)?;
+        out.write_all(&SEGMENT.to_be_bytes())?;
+        let seg_size_pos = out.stream_position()?;
+        out.write_all(&[0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])?;
+        let seg_data_start = seg_size_pos + 8;
+        out.write_all(info_bytes)?;
+        let info_end = out.stream_position()?;
+        let duration_pos = info_end - 8;
+        out.write_all(tracks_bytes)?;
+        let current_bytes = out.stream_position()?;
+        Ok(Self {
+            out,
+            seg_size_pos,
+            seg_data_start,
+            duration_pos,
+            base_ts,
+            last_ts: base_ts,
+            current_bytes,
+            has_clusters: false,
+        })
+    }
+
+    fn write_cluster(&mut self, rebased_ts: u64, max_block_ts: u64, blocks: &[u8]) -> io::Result<()> {
+        let ts_bytes = encode_uint(rebased_ts);
+        let ts_field_len = 2usize + ts_bytes.len();
+        let payload_len = ts_field_len + blocks.len();
+        self.out.write_all(&CLUSTER.to_be_bytes())?;
+        self.out
+            .write_all(&((1u64 << 56) | payload_len as u64).to_be_bytes())?;
+        field(&mut self.out, 0xE7, &ts_bytes)?;
+        self.out.write_all(blocks)?;
+        self.current_bytes += (4 + 8 + payload_len) as u64;
+        self.has_clusters = true;
+        self.last_ts = self.last_ts.max(max_block_ts);
+        Ok(())
+    }
+
+    fn finish(mut self, scale: u64) -> io::Result<ExtractedWebmChunk> {
+        let end = self.out.stream_position()?;
+        let duration_ms = ticks_to_ms(self.last_ts.saturating_sub(self.base_ts), scale)
+            .saturating_add(20)
+            .max(1);
+        jump(&mut self.out, self.duration_pos)?;
+        let duration_ticks = duration_ms as f64 * 1_000_000.0 / scale as f64;
+        self.out.write_all(&duration_ticks.to_be_bytes())?;
+        jump(&mut self.out, self.seg_size_pos)?;
+        self.out
+            .write_all(&((1u64 << 56) | (end - self.seg_data_start)).to_be_bytes())?;
+        self.out.flush()?;
+        let mut file = self.out.into_inner().map_err(|err| err.into_error())?;
+        file.rewind()?;
+        Ok(ExtractedWebmChunk {
+            file,
+            size: end,
+            offset_ms: ticks_to_ms(self.base_ts, scale),
+            duration_ms,
+        })
+    }
+}
+
+fn map_webm_io<T>(result: io::Result<T>) -> Result<T> {
+    result.map_err(|err| match err.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => {
+            ErrorKey::UnsupportedMedia.into()
+        }
+        _ => ErrorKey::DiskIo.into(),
+    })
+}
+
+fn extract_audio_chunk_payload(
+    source: File,
+    target_chunk_ms: u64,
+    max_chunk_bytes: u64,
+) -> Result<Vec<ExtractedWebmChunk>> {
+    let limit = disk(source.metadata())?.len();
+    let mut input = BufReader::new(source);
+    let (ebml, segment) = map_webm_io(webm_header(&mut input, limit))?;
+    let mut ebml_bytes = Vec::with_capacity((ebml.end - ebml.start) as usize);
+    map_webm_io(copy_range(&mut input, &mut ebml_bytes, ebml.start, ebml.end))?;
+
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let mut scale = 1_000_000u64;
+    let mut info_bytes: Option<Vec<u8>> = None;
+    let mut tracks_bytes: Option<Vec<u8>> = None;
+    let mut audio_track: Option<u64> = None;
+    let mut chunks = Vec::new();
+    let mut active: Option<WebmAudioChunkWriter> = None;
+
+    map_webm_io(jump(&mut input, segment.data))?;
+    while let Some(item) = map_webm_io(trailing_element(&mut input, segment.end))? {
+        let mut next = item.end;
+        match item.id {
+            INFO if item.complete && info_bytes.is_none() => {
+                if item.end - item.data > 64 * 1024 {
+                    return Err(ErrorKey::UnsupportedMedia.into());
+                }
+                let mut children = Vec::new();
+                while let Some(child) = map_webm_io(element(&mut input, item.end))? {
+                    if child.id == 0x2AD7B1 {
+                        let parsed = map_webm_io(integer(&mut input, child.end - child.data))?;
+                        if parsed == 0 {
+                            return Err(ErrorKey::UnsupportedMedia.into());
+                        }
+                        scale = parsed;
+                    }
+                    if child.complete && !matches!(child.id, 0x4489 | 0xBF) {
+                        map_webm_io(copy_range(&mut input, &mut children, child.start, child.end))?;
+                    }
+                    map_webm_io(jump(&mut input, child.end))?;
+                }
+                let mut buf = Vec::with_capacity(children.len() + 24);
+                map_webm_io(header(&mut buf, INFO, children.len() as u64 + 11))?;
+                buf.extend_from_slice(&children);
+                buf.extend_from_slice(&[0x44, 0x89, 0x88]);
+                buf.extend_from_slice(&[0; 8]);
+                info_bytes = Some(buf);
+            }
+            TRACKS if item.complete && tracks_bytes.is_none() => {
+                if item.end - item.data > 256 * 1024 {
+                    return Err(ErrorKey::UnsupportedMedia.into());
+                }
+                let mut kept = Vec::new();
+                while let Some(entry) = map_webm_io(element(&mut input, item.end))? {
+                    if entry.id == 0xAE && entry.complete {
+                        let (mut number, mut kind) = (0u64, 0u64);
+                        while let Some(child) = map_webm_io(element(&mut input, entry.end))? {
+                            match child.id {
+                                0xD7 => {
+                                    number = map_webm_io(integer(&mut input, child.end - child.data))?
+                                }
+                                0x83 => {
+                                    kind = map_webm_io(integer(&mut input, child.end - child.data))?
+                                }
+                                _ => {}
+                            }
+                            map_webm_io(jump(&mut input, child.end))?;
+                        }
+                        if kind == 2 && number > 0 && audio_track.is_none() {
+                            audio_track = Some(number);
+                            map_webm_io(copy_range(&mut input, &mut kept, entry.start, entry.end))?;
+                        }
+                    }
+                    map_webm_io(jump(&mut input, entry.end))?;
+                }
+                if !kept.is_empty() {
+                    let mut buf = Vec::with_capacity(kept.len() + 12);
+                    map_webm_io(header(&mut buf, TRACKS, kept.len() as u64))?;
+                    buf.extend_from_slice(&kept);
+                    tracks_bytes = Some(buf);
+                } else {
+                    tracks_bytes = Some(Vec::new());
+                }
+            }
+            CLUSTER => {
+                let track = match (&tracks_bytes, audio_track) {
+                    (None, _) => return Err(ErrorKey::UnsupportedMedia.into()),
+                    (Some(_), None) => return Err(ErrorKey::NoSpeechDetected.into()),
+                    (Some(_), Some(track)) => track,
+                };
+                if info_bytes.is_none() {
+                    let mut children = Vec::new();
+                    map_webm_io(field(&mut children, 0x2AD7B1, &encode_uint(scale)))?;
+                    let mut buf = Vec::with_capacity(children.len() + 24);
+                    map_webm_io(header(&mut buf, INFO, children.len() as u64 + 11))?;
+                    buf.extend_from_slice(&children);
+                    buf.extend_from_slice(&[0x44, 0x89, 0x88]);
+                    buf.extend_from_slice(&[0; 8]);
+                    info_bytes = Some(buf);
+                }
+                let info = info_bytes.as_deref().unwrap();
+                let tracks = tracks_bytes.as_deref().unwrap();
+
+                let mut cluster_ts = None;
+                let mut cluster_blocks = Vec::new();
+                let mut cluster_max_ts = 0u64;
+                while let Some(child) = map_webm_io(trailing_element(&mut input, item.end))? {
+                    if matches!(
+                        child.id,
+                        CLUSTER | INFO | TRACKS | CUES | 0x114d9b74 | 0x1254c367 | 0x1043a770
+                    ) {
+                        next = child.start;
+                        break;
+                    }
+                    if !child.complete {
+                        break;
+                    }
+                    if child.id == 0xE7 {
+                        cluster_ts = Some(map_webm_io(integer(&mut input, child.end - child.data))?);
+                    } else if matches!(child.id, 0xA3 | 0xA0) {
+                        if let Some((block_track, offset, _)) =
+                            map_webm_io(block_info(&mut input, child))?
+                        {
+                            if block_track == track {
+                                let base = cluster_ts.ok_or_else(invalid).map_err(|_| ErrorKey::UnsupportedMedia)?;
+                                let abs_ts = base.saturating_add_signed(i64::from(offset));
+                                cluster_max_ts = cluster_max_ts.max(abs_ts);
+                                map_webm_io(copy_range(
+                                    &mut input,
+                                    &mut cluster_blocks,
+                                    child.start,
+                                    child.end,
+                                ))?;
+                            }
+                        }
+                    }
+                    map_webm_io(jump(&mut input, child.end))?;
+                }
+
+                if !cluster_blocks.is_empty() {
+                    let base_ts = cluster_ts.unwrap_or(0);
+                    if active.is_none() {
+                        active = Some(disk(WebmAudioChunkWriter::open(
+                            &ebml_bytes,
+                            info,
+                            tracks,
+                            base_ts,
+                        ))?);
+                    }
+                    let should_rotate = active.as_ref().is_some_and(|writer| {
+                        if !writer.has_clusters {
+                            return false;
+                        }
+                        let rebased = base_ts.saturating_sub(writer.base_ts);
+                        let elapsed_ms = ticks_to_ms(rebased, scale);
+                        let ts_len = encode_uint(rebased).len();
+                        let cluster_total = (4 + 8 + 2 + ts_len + cluster_blocks.len()) as u64;
+                        (target_chunk_ms > 0 && elapsed_ms >= target_chunk_ms)
+                            || (max_chunk_bytes > 0
+                                && writer.current_bytes + cluster_total > max_chunk_bytes)
+                    });
+                    if should_rotate {
+                        if let Some(finished) = active.take() {
+                            chunks.push(disk(finished.finish(scale))?);
+                        }
+                        active = Some(disk(WebmAudioChunkWriter::open(
+                            &ebml_bytes,
+                            info,
+                            tracks,
+                            base_ts,
+                        ))?);
+                    }
+                    let writer = active.as_mut().unwrap();
+                    let rebased = base_ts.saturating_sub(writer.base_ts);
+                    disk(writer.write_cluster(rebased, cluster_max_ts, &cluster_blocks))?;
+                }
+            }
+            _ => {}
+        }
+        map_webm_io(jump(&mut input, next))?;
+    }
+
+    if let Some(finished) = active.take() {
+        chunks.push(disk(finished.finish(scale))?);
+    }
+    if chunks.is_empty() {
+        return Err(ErrorKey::NoSpeechDetected.into());
+    }
+    Ok(chunks)
+}
+
+pub fn extract_webm_audio_chunks(
+    source: File,
+    target_chunk_ms: u64,
+    max_chunk_bytes: u64,
+) -> Result<Vec<ExtractedWebmChunk>> {
+    extract_audio_chunk_payload(source, target_chunk_ms, max_chunk_bytes)
+}
+
 pub fn validate_webm(source: File, bytes: u64, directory: &Path) -> Result<u64> {
     let output = disk(tempfile::tempfile_in(directory))?;
     remux(source, output, bytes).map_err(|_| ErrorKey::InvalidRestore.into())
@@ -524,10 +831,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires Chromium media fixtures in MEETLITE_TEST_MEDIA"]
+    #[ignore = "requires Chromium media fixtures in LOOPIN_TEST_MEDIA"]
     fn chromium_screen_and_audio_fixtures() {
-        let fixtures = std::env::var_os("MEETLITE_TEST_MEDIA")
-            .expect("set MEETLITE_TEST_MEDIA to the fixture directory");
+        let fixtures = std::env::var_os("LOOPIN_TEST_MEDIA")
+            .expect("set LOOPIN_TEST_MEDIA to the fixture directory");
         let dir = Path::new(&fixtures);
         let fixture = dir.join("screen.webm");
         let length = std::fs::metadata(&fixture).unwrap().len();
@@ -542,5 +849,90 @@ mod tests {
         assert!((1600..=2800).contains(&duration));
         let video = File::open(fixture).unwrap();
         assert!(audio_duration(video, MediaMime::AudioWebm).is_err());
+    }
+
+    #[test]
+    fn extracts_audio_only_chunks_from_video_webm_and_rebases_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_path = dir.path().join("screen_video.webm");
+
+        let mut ebml_body = Vec::new();
+        field(&mut ebml_body, 0x4286, &[1]).unwrap();
+        field(&mut ebml_body, 0x42F7, &[1]).unwrap();
+        field(&mut ebml_body, 0x42F2, &[4]).unwrap();
+        field(&mut ebml_body, 0x42F3, &[8]).unwrap();
+        field(&mut ebml_body, 0x4282, b"webm").unwrap();
+        field(&mut ebml_body, 0x4287, &[4]).unwrap();
+        field(&mut ebml_body, 0x4285, &[2]).unwrap();
+
+        let mut info_body = Vec::new();
+        field(&mut info_body, 0x2AD7B1, &[0x0F, 0x42, 0x40]).unwrap();
+        field(&mut info_body, 0x4489, &20_000.0_f64.to_be_bytes()).unwrap();
+
+        let mut video_entry = Vec::new();
+        field(&mut video_entry, 0xD7, &[1]).unwrap();
+        field(&mut video_entry, 0x73C5, &[1]).unwrap();
+        field(&mut video_entry, 0x83, &[1]).unwrap();
+        field(&mut video_entry, 0x86, b"V_VP8").unwrap();
+
+        let mut audio_settings = Vec::new();
+        field(&mut audio_settings, 0xB5, &48_000.0_f64.to_be_bytes()).unwrap();
+        field(&mut audio_settings, 0x9F, &[1]).unwrap();
+
+        let mut audio_entry = Vec::new();
+        field(&mut audio_entry, 0xD7, &[2]).unwrap();
+        field(&mut audio_entry, 0x73C5, &[2]).unwrap();
+        field(&mut audio_entry, 0x83, &[2]).unwrap();
+        field(&mut audio_entry, 0x86, b"A_OPUS").unwrap();
+        field(
+            &mut audio_entry,
+            0x63A2,
+            b"OpusHead\x01\x01\x00\x00\x80\xbb\0\0\0\0\0",
+        )
+        .unwrap();
+        field(&mut audio_entry, 0xE1, &audio_settings).unwrap();
+
+        let mut tracks_body = Vec::new();
+        field(&mut tracks_body, 0xAE, &video_entry).unwrap();
+        field(&mut tracks_body, 0xAE, &audio_entry).unwrap();
+
+        let mut segment_body = Vec::new();
+        field(&mut segment_body, INFO, &info_body).unwrap();
+        field(&mut segment_body, TRACKS, &tracks_body).unwrap();
+
+        let video_payload = vec![0xAAu8; 16 * 1024];
+        let mut video_block = vec![0x81, 0x00, 0x00, 0x80];
+        video_block.extend_from_slice(&video_payload);
+        let audio_block = vec![0x82, 0x00, 0x00, 0x80, 0xF8, 0xFF, 0xFE];
+
+        for ts in [0u64, 4_000, 8_000, 12_000, 16_000] {
+            let mut cluster_body = Vec::new();
+            field(&mut cluster_body, 0xE7, &encode_uint(ts)).unwrap();
+            field(&mut cluster_body, 0xA3, &video_block).unwrap();
+            field(&mut cluster_body, 0xA3, &audio_block).unwrap();
+            field(&mut segment_body, CLUSTER, &cluster_body).unwrap();
+        }
+
+        let mut raw = Vec::new();
+        field(&mut raw, EBML, &ebml_body).unwrap();
+        field(&mut raw, SEGMENT, &segment_body).unwrap();
+        std::fs::write(&src_path, &raw).unwrap();
+
+        let original_size = raw.len() as u64;
+        assert!(audio_duration(File::open(&src_path).unwrap(), MediaMime::AudioWebm).is_err());
+
+        let chunks =
+            extract_webm_audio_chunks(File::open(&src_path).unwrap(), 10_000, 8 * 1024 * 1024)
+                .unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].offset_ms, 0);
+        assert!(chunks[1].offset_ms >= 10_000);
+        let extracted_total: u64 = chunks.iter().map(|c| c.size).sum();
+        assert!(extracted_total < original_size / 5);
+        for chunk in &chunks {
+            let file = chunk.file.try_clone().unwrap();
+            let dur = audio_duration(file, MediaMime::AudioWebm).unwrap();
+            assert!(dur >= 4_000);
+        }
     }
 }

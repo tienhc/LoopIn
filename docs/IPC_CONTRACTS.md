@@ -1,4 +1,4 @@
-# MeetLite Tauri v2 IPC contracts
+# LoopIn Tauri v2 IPC contracts
 
 Commands are registered only for the trusted local `main` window. JSON commands take one named argument, `input`, containing the indicated DTO, or no arguments when shown without input. Rust also receives `s: State<'_, AppState>` for every command and injects the calling `WebviewWindow` where indicated. TypeScript signatures below are wrapper signatures over `invoke` from `@tauri-apps/api/core`. Rust commands are `async fn` and return `Result<T, IpcError>`. `State` and the raw request use Tauri injection. Blocking I/O and CPU work run on workers. Use Tauri's v2 [command invocation and raw request API](https://v2.tauri.app/develop/calling-rust/).
 
@@ -50,7 +50,7 @@ In the Rust column `S` means `State<'_, AppState>`, `W` means `WebviewWindow` an
 
 ### Binary append
 
-Call `invoke<ChunkAck>("append_recording_chunk", bytes, { headers })` with a raw `ArrayBuffer`. Set `x-meetlite-session-id`, `x-meetlite-sequence` and `x-meetlite-active-ms` from `ChunkHeaders.sessionId`, `sequence` and `activeMs`. Numeric values are unsigned canonical decimal ASCII, with `0` the single spelling for zero. Read exactly one value for each header case-insensitively. Reject JSON IPC bodies, bodies outside 1–33,554,432 bytes, and missing, duplicate or invalid headers. Sequences run from 0 through 4,294,967,294. A retry with the same sequence requires identical length, SHA-256 and active timestamp. For a new chunk, reject timestamps below the prior committed timestamp. A future sequence returns `out_of_order` with the expected value. A bad replay returns `conflict`. The ack describes the acknowledged chunk's cumulative end offset and sequence + 1, including a duplicate ack. Finalize accepts `chunkCount=0` only to retire an empty session and returns `empty_recording` after cleanup. Nonempty finalize requires an exact chunk count and an active time at least as large as the last checkpoint. The saved meeting's `durationMs` reflects probed media duration or committed WAV frames.
+Call `invoke<ChunkAck>("append_recording_chunk", bytes, { headers })` with a raw `ArrayBuffer`. Set `x-LoopIn-session-id`, `x-LoopIn-sequence` and `x-LoopIn-active-ms` from `ChunkHeaders.sessionId`, `sequence` and `activeMs`. Numeric values are unsigned canonical decimal ASCII, with `0` the single spelling for zero. Read exactly one value for each header case-insensitively. Reject JSON IPC bodies, bodies outside 1–33,554,432 bytes, and missing, duplicate or invalid headers. Sequences run from 0 through 4,294,967,294. A retry with the same sequence requires identical length, SHA-256 and active timestamp. For a new chunk, reject timestamps below the prior committed timestamp. A future sequence returns `out_of_order` with the expected value. A bad replay returns `conflict`. The ack describes the acknowledged chunk's cumulative end offset and sequence + 1, including a duplicate ack. Finalize accepts `chunkCount=0` only to retire an empty session and returns `empty_recording` after cleanup. Nonempty finalize requires an exact chunk count and an active time at least as large as the last checkpoint. The saved meeting's `durationMs` reflects probed media duration or committed WAV frames.
 
 ## Rust DTOs
 
@@ -327,7 +327,7 @@ type DriveProgressEvent = MeetingRef & {
   uploadId: Id; file: UploadFile; phase: UploadPhase; acknowledgedBytes: number;
   uploadedBytes: number; totalBytes: number; percent: number;
 };
-type MeetLiteEvents = {
+type LoopInEvents = {
   "recording:wasapi-level": WasapiLevelEvent;
   "recording:error": RecordingErrorEvent;
   "drive:upload-progress": DriveProgressEvent;

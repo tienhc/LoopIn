@@ -6,7 +6,7 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        Self(std::env::temp_dir().join(format!("meetlite-test-{}", Uuid::new_v4())))
+        Self(std::env::temp_dir().join(format!("loopin-test-{}", Uuid::new_v4())))
     }
 }
 
@@ -137,6 +137,7 @@ fn unicode_search_finds_vietnamese_and_japanese_in_mixed_meetings() {
             meeting_id: meeting_id.clone(),
             segments: vec![LiveSegmentInput {
                 id: Uuid::new_v4().to_string(),
+                recording_id: None,
                 start_ms: 20,
                 end_ms: 50,
                 text: "Follow-up: họp nhóm / 次の打ち合わせを決める".into(),
@@ -188,6 +189,7 @@ fn child_crud_and_meeting_delete_preserve_other_meetings() {
     };
     let make_segment = |text: &str| LiveSegmentInput {
         id: Uuid::new_v4().to_string(),
+        recording_id: None,
         start_ms: 20,
         end_ms: 50,
         text: text.into(),
@@ -215,6 +217,7 @@ fn child_crud_and_meeting_delete_preserve_other_meetings() {
     let mut bookmark = BookmarkInput {
         id: Uuid::new_v4().to_string(),
         meeting_id: meeting_id.clone(),
+        recording_id: None,
         timestamp_ms: 20,
         label: Some("議事録".into()),
     };
@@ -337,6 +340,7 @@ fn unicode_search_ranks_fields_and_pages_without_duplicates() {
             meeting_id: transcript.id.clone(),
             segments: vec![LiveSegmentInput {
                 id: Uuid::new_v4().to_string(),
+                recording_id: None,
                 start_ms: 4,
                 end_ms: 8,
                 text: "会議資料 50% ｶﾞ".into(),
@@ -408,6 +412,7 @@ fn edits_replay_safely_and_delete_cascades_and_removes_owned_media() {
     let bookmark = BookmarkInput {
         id: Uuid::new_v4().to_string(),
         meeting_id: meeting_id.clone(),
+        recording_id: None,
         timestamp_ms: 12,
         label: Some("Decision".into()),
     };
@@ -498,4 +503,163 @@ fn settings_persist_and_nullable_inputs_are_required() {
         json!({"key": "summary_endpoint", "value": null})
     )
     .is_ok());
+}
+
+#[test]
+fn multi_recording_whisper_replace_preserves_other_recordings_and_orders_by_clip() {
+    let fixture = Fixture::new();
+    let database = Database::open(fixture.0.clone()).unwrap();
+    let root = &database.recordings;
+    let db = &mut *database.connection.lock().unwrap();
+    let meeting_id = create(db, root, "Multi clip").id;
+    let rec1 = Uuid::new_v4().to_string();
+    let rec2 = Uuid::new_v4().to_string();
+    let file1 = format!("{rec1}.wav");
+    let file2 = format!("{rec2}.wav");
+    fs::write(root.join(&file1), b"wav1").unwrap();
+    fs::write(root.join(&file2), b"wav2").unwrap();
+    for (idx, rec, file, dur) in [(0, &rec1, &file1, 5000i64), (1, &rec2, &file2, 4000i64)] {
+        db.execute(
+            "INSERT INTO meeting_recordings (id, meeting_id, sort_order, recording_mode, media_path, media_mime, duration_ms, created_at)
+             VALUES (?1, ?2, ?3, 'wasapi', ?4, 'audio/wav', ?5, 1)",
+            params![rec, meeting_id, idx, file, dur],
+        )
+        .unwrap();
+    }
+    sync_meeting_media_summary(db, &meeting_id).unwrap();
+
+    let seg1 = TranscriptSegment {
+        id: Uuid::new_v4().to_string(),
+        meeting_id: meeting_id.clone(),
+        recording_id: Some(rec1.clone()),
+        start_ms: 2000,
+        end_ms: 3000,
+        text: "Clip 1 segment".into(),
+        source: SegmentSource::Whisper,
+        language: SegmentLanguage::En,
+    };
+    let live2 = Database::save_transcript_segments(
+        db,
+        root,
+        SaveSegmentsInput {
+            meeting_id: meeting_id.clone(),
+            segments: vec![LiveSegmentInput {
+                id: Uuid::new_v4().to_string(),
+                recording_id: Some(rec2.clone()),
+                start_ms: 100,
+                end_ms: 200,
+                text: "Clip 2 live".into(),
+                language: UiLanguage::Vi,
+            }],
+        },
+    )
+    .unwrap()
+    .remove(0);
+
+    let snap = Database::get_meeting(db, root, MeetingRef { meeting_id: meeting_id.clone() }).unwrap();
+    let path1 = snap.recordings[0].media.playback_path.clone();
+    let path2 = snap.recordings[1].media.playback_path.clone();
+
+    phase5::replace_whisper_for_recordings(
+        db,
+        root,
+        meeting_id.clone(),
+        &[(Some(rec1.clone()), path1)],
+        vec![seg1.clone()],
+    )
+    .unwrap();
+
+    let seg2 = TranscriptSegment {
+        id: Uuid::new_v4().to_string(),
+        meeting_id: meeting_id.clone(),
+        recording_id: Some(rec2.clone()),
+        start_ms: 500,
+        end_ms: 900,
+        text: "Clip 2 whisper".into(),
+        source: SegmentSource::Whisper,
+        language: SegmentLanguage::Ja,
+    };
+    let all = phase5::replace_whisper_for_recordings(
+        db,
+        root,
+        meeting_id.clone(),
+        &[(Some(rec2.clone()), path2)],
+        vec![seg2.clone()],
+    )
+    .unwrap();
+    // Clip 1 (at 2000ms) still precedes Clip 2 (at 100ms, 500ms) because clips are ordered by sort_order.
+    assert_eq!(all, vec![seg1, live2, seg2]);
+}
+
+#[test]
+fn gemini_whisper_provider_and_default_ai_provider_persist() {
+    let fixture = Fixture::new();
+    let database = Database::open(fixture.0.clone()).unwrap();
+    {
+        let db = &mut *database.connection.lock().unwrap();
+        let root = &database.recordings;
+        let initial = Database::get_settings(db).unwrap();
+        assert_eq!(initial.ai_provider, AiProvider::Gemini);
+        Database::set_setting(
+            db,
+            root,
+            SettingInput::WhisperProvider {
+                value: WhisperProvider::Gemini,
+            },
+        )
+        .unwrap();
+    }
+    drop(database);
+    let reopened = Database::open(fixture.0.clone()).unwrap();
+    let settings = Database::get_settings(&reopened.connection.lock().unwrap()).unwrap();
+    assert_eq!(settings.whisper_provider, WhisperProvider::Gemini);
+    assert_eq!(settings.ai_provider, AiProvider::Gemini);
+}
+
+#[test]
+fn migration_007_repairs_legacy_v6_provider_settings_and_drops_orphans() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(&fixture.0).unwrap();
+    {
+        let conn = Connection::open(fixture.0.join("loopin.db")).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (index, sql) in MIGRATIONS.iter().take(5).enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations VALUES (?1, ?2)",
+                params![index as u32 + 1, 1_i64],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE ai_daily_usage (id INTEGER PRIMARY KEY);
+             CREATE TABLE ai_daily_limits (id INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO schema_migrations VALUES (6, 1)", [])
+            .unwrap();
+    }
+
+    let database = Database::open(fixture.0.clone()).unwrap();
+    let db = &mut *database.connection.lock().unwrap();
+    let root = &database.recordings;
+
+    let orphan_count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('ai_daily_usage', 'ai_daily_limits')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphan_count, 0);
+
+    let updated = Database::set_setting(
+        db,
+        root,
+        SettingInput::WhisperProvider {
+            value: WhisperProvider::Gemini,
+        },
+    )
+    .unwrap();
+    assert_eq!(updated.whisper_provider, WhisperProvider::Gemini);
 }

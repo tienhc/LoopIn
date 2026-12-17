@@ -1,0 +1,81 @@
+name: Build macOS DMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: macOS target architecture
+        required: true
+        default: universal-apple-darwin
+        type: choice
+        options:
+          - universal-apple-darwin
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run TypeScript check and Vitest
+        run: npx --no-install tsc --noEmit && npm test
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.2"
+        run: cargo test --lib
+
+      - name: Check Google OAuth build secrets
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -z "$GOOGLE_CLIENT_ID" ] || [ -z "$GOOGLE_CLIENT_SECRET" ]; then
+            echo "::warning::GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET secret is not set; Google sign-in will be disabled in the built DMG."
+          fi
+
+      - name: Build macOS bundle
+        env:
+          CI: "true"
+          MACOSX_DEPLOYMENT_TARGET: "14.2"
+          BUILD_TARGET: ${{ inputs.target || 'universal-apple-darwin' }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npx --no-install tauri build --target "$BUILD_TARGET" --bundles app,dmg
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoopIn-macOS-${{ inputs.target || 'universal-apple-darwin' }}
+          path: src-tauri/target/${{ inputs.target || 'universal-apple-darwin' }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error

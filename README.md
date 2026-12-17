@@ -1,6 +1,6 @@
-# MeetLite
+# LoopIn
 
-MeetLite is an offline-first Windows desktop meeting assistant. It records a window or screen with audio, captures WASAPI loopback and microphone audio, and imports existing audio. Meetings, recordings, Markdown notes, and timestamps are stored on the PC. Google Drive backup, Whisper transcription, and AI summaries run when requested. The interface supports Vietnamese, English, and Japanese.
+LoopIn is an offline-first Windows desktop meeting assistant. It records a window or screen with audio, captures WASAPI loopback and microphone audio, and imports existing audio. Meetings, recordings, Markdown notes, and timestamps are stored on the PC. Google Drive backup, Whisper transcription, and AI summaries run when requested. The interface supports Vietnamese, English, and Japanese.
 
 ## Windows prerequisites
 
@@ -22,21 +22,23 @@ npm run tauri dev
 
 Use the Tauri window for native recording, dialogs, Credential Manager, and Google sign-in.
 
+To check audio before packaging, close any running LoopIn window, start `npm run tauri dev`, and open **Settings → Audio test**. Use **Test microphone** and speak to check the input meter. Use **Test speakers** to play a short tone through the default Windows output.
+
 ## Connect Google Drive
 
 1. Create or select a project in Google Cloud and enable the **Google Drive API**.
-2. Configure the Google Auth Platform branding, audience, and data access. If your app is in Testing, add the Google accounts you will use under **Test users**. Declare the OAuth scopes `openid`, `email`, `profile`, and `https://www.googleapis.com/auth/drive.file`.
-3. Create an OAuth client of type **Desktop app**. Copy its client ID and client secret. MeetLite starts a loopback listener on an OS-assigned port during each sign-in.
+2. Configure the Google Auth Platform branding, audience, and data access. If your app is in Testing, add the Google accounts you will use under **Test users**. Declare the OAuth scopes `openid`, `email`, `profile`, and `https://www.googleapis.com/auth/drive`.
+3. Create an OAuth client of type **Desktop app**. Copy its client ID and client secret. LoopIn starts a loopback listener on an OS-assigned port during each sign-in.
 4. For local development, run `Copy-Item .env.example .env` and fill in both values in the repository-root `.env`. Restart `npm run tauri dev` after changing them. The debug application loads this file.
-5. Choose **Sign in with Google** in MeetLite and finish consent in your default browser. Use **Sync now** on a meeting to back it up, or **Restore from Drive** to restore missing meetings and recordings. Existing local meetings and edits are retained during restore.
+5. Choose **Sign in with Google** in LoopIn and finish consent in your default browser. Choose any Drive folder (or create one) when syncing, and use **Sync now** to back up a meeting or **Restore from Drive** to restore missing meetings and recordings. Existing local meetings and edits are retained during restore.
 
-MeetLite stores its backups under `MeetLite_Data`. Use the same Google account and OAuth app when restoring those backups. OAuth tokens are stored in Windows Credential Manager. [Google Desktop OAuth setup](https://developers.google.com/identity/protocols/oauth2/native-app) · [Drive scope reference](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+LoopIn remembers your selected Drive destination folder per account (or creates `LoopIn_Data` if none is chosen). Use the same Google account and OAuth app when restoring those backups. OAuth tokens are stored in Windows Credential Manager. [Google Desktop OAuth setup](https://developers.google.com/identity/protocols/oauth2/native-app) · [Drive scope reference](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
 
 ## Configure transcription and summaries
 
 Open **Settings** and configure the provider keys you plan to use. OpenAI and Groq keys can be used for both transcription and summaries. Gemini and custom endpoints are available for summaries. A custom endpoint needs an HTTPS base URL (for example, `https://provider.example/v1`) and model. Save those settings before adding the custom API key. Replace the key after changing the endpoint's origin.
 
-Use **Transcribe with Whisper** on a saved recording and choose automatic language detection, Vietnamese, English, or Japanese. MeetLite checks the 25 MB upload limit before sending the recording. Summaries send the meeting notes and transcript to the selected provider with the requested output language. Generated action items appear alongside manually created ones. Keys are stored in Windows Credential Manager and are never returned to the interface after saving. [OpenAI transcription](https://developers.openai.com/api/docs/guides/speech-to-text) · [Groq transcription](https://console.groq.com/docs/speech-to-text) · [Gemini OpenAI compatibility](https://aistudio.google.com/docs/openai)
+Use **Transcribe with Whisper** on a saved recording and choose automatic language detection, Vietnamese, English, or Japanese. LoopIn checks the 25 MB upload limit before sending the recording. Summaries send the meeting notes and transcript to the selected provider with the requested output language. Generated action items appear alongside manually created ones. Keys are stored in Windows Credential Manager and are never returned to the interface after saving. [OpenAI transcription](https://developers.openai.com/api/docs/guides/speech-to-text) · [Groq transcription](https://console.groq.com/docs/speech-to-text) · [Gemini OpenAI compatibility](https://aistudio.google.com/docs/openai)
 
 The workspace offers Markdown and plain-text exports through the Windows Save Dialog. **PDF** saves the prepared minutes directly through WebView2. **Print** opens the print dialog and can also be used with a PDF printer. [WebView2 printing](https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/print)
 
@@ -56,7 +58,7 @@ Pop-Location
 
 ### Publish the Google OAuth consent screen
 
-1. In the release Google Cloud project, enable the Google Drive API and create a **Desktop app** OAuth client. In **Google Auth Platform**, complete **Branding** with MeetLite's app details and support information. Under **Data Access**, declare `openid`, `email`, `profile`, and `https://www.googleapis.com/auth/drive.file`.
+1. In the release Google Cloud project, enable the Google Drive API and create a **Desktop app** OAuth client. In **Google Auth Platform**, complete **Branding** with LoopIn's app details and support information. Under **Data Access**, declare `openid`, `email`, `profile`, and `https://www.googleapis.com/auth/drive`.
 2. For public distribution, open **Audience**, select **External**, choose **Publish app**, and confirm that the publishing status reads **In production**. Complete any verification Google requests in **Verification Center**. Test sign-in with a Google account outside the testing list. [Google Auth Platform audience settings](https://support.google.com/cloud/answer/15549945) · [Google OAuth production readiness](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview)
 
 ### Build the installers
@@ -70,16 +72,16 @@ $env:GOOGLE_CLIENT_SECRET = [System.Net.NetworkCredential]::new('', (Read-Host '
 .\scripts\build-release.ps1
 ```
 
-Rust reads these values when compiling the release binary. The `.env` loader runs only in debug builds. Installed copies can use the embedded Desktop app client credentials without any local setup. MeetLite stores the OAuth tokens it receives at sign-in and the AI keys users enter in Windows Credential Manager.
+Rust reads these values when compiling the release binary. The `.env` loader runs only in debug builds. Installed copies can use the embedded Desktop app client credentials without any local setup. LoopIn stores the OAuth tokens it receives at sign-in and the AI keys users enter in Windows Credential Manager.
 
-The helper runs the TypeScript check and both test suites before invoking Tauri. It prints the full path and size in bytes of `MeetLite_0.1.0_x64-setup.exe`. By default, the helper puts the `.exe` in `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/` and the `.msi` alongside it under `bundle/msi/`. The NSIS wizard offers English, Vietnamese, and Japanese and lets the user choose the installation directory. Both installers need internet access to download WebView2 on machines where the runtime is missing. [Tauri Windows installers](https://v2.tauri.app/distribute/windows-installer/)
+The helper runs the TypeScript check and both test suites before invoking Tauri. It prints the full path and size in bytes of `LoopIn_0.1.0_x64-setup.exe`. By default, the helper puts the `.exe` in `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/` and the `.msi` alongside it under `bundle/msi/`. The NSIS wizard offers English, Vietnamese, and Japanese and lets the user choose the installation directory. Both installers need internet access to download WebView2 on machines where the runtime is missing. [Tauri Windows installers](https://v2.tauri.app/distribute/windows-installer/)
 
 ### Verify the NSIS installer in Windows Sandbox
 
 1. Enable **Windows Sandbox** on a supported Windows edition and open a fresh session with networking enabled. Copy only the generated `*-setup.exe` into the sandbox. A read-only mapped folder is another way to share it. [Install Windows Sandbox](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-install/) · [Configure Windows Sandbox](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file)
-2. Run the installer interactively. Check the language selector and choose a custom directory writable by the current user. Confirm MeetLite launches from that directory without development tools or a `.env` file. Repeat in a fresh session for each installer language.
-3. Create a meeting, save notes, record and play back a short clip where the sandbox exposes the required devices, then restart MeetLite and confirm the meeting is still present. Sign in with a release test account, sync the sample meeting, and confirm it appears in Drive. Check that Windows **Installed apps** can uninstall MeetLite.
-4. If WebView2 is already present in the sandbox, repeat the install on a clean Windows 10 VM without the runtime and with internet access. Confirm setup downloads and installs WebView2 and that MeetLite launches afterward.
+2. Run the installer interactively. Check the language selector and choose a custom directory writable by the current user. Confirm LoopIn launches from that directory without development tools or a `.env` file. Repeat in a fresh session for each installer language.
+3. Create a meeting, save notes, record and play back a short clip where the sandbox exposes the required devices, then restart LoopIn and confirm the meeting is still present. Sign in with a release test account, sync the sample meeting, and confirm it appears in Drive. Check that Windows **Installed apps** can uninstall LoopIn.
+4. If WebView2 is already present in the sandbox, repeat the install on a clean Windows 10 VM without the runtime and with internet access. Confirm setup downloads and installs WebView2 and that LoopIn launches afterward.
 
 ## Project references
 

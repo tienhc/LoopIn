@@ -1,14 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { en } from "../i18n/en";
+import { phase5 } from "../i18n/phase5";
 import type { TranslationSchema } from "../i18n/types";
 import type {
   ActionItem, ActionItemInput, Bookmark, BookmarkInput, ChildRef, CreateMeetingInput,
   ErrorKey, IpcError, ListInput, Meeting, MeetingPage, MeetingRef, SaveSegmentsInput,
   SearchInput, SearchPage, SettingInput, Settings, TranscriptSegment, UpdateMeetingInput,
-  ChunkAck, ChunkHeaders, FinalizeScreenInput, RecordingSession, RecoveryEntry,
+  ChunkAck, ChunkHeaders, FinalizeScreenInput, LiveChunkHeaders, LiveWasapiInput, LiveWasapiResult,
+  RecordingSession, RecoveryEntry,
   SavedRecording, SessionRef, StartScreenInput, StartWasapiInput, WasapiStarted,
-  AuthState, DriveSyncResult, DrivePullResult, UiLanguage, SaveApiKeyInput, KeyRef,
-  TranscribeInput, SummaryInput, ExportInput, ExportResult,
+  AuthState, DriveCreateFolderInput, DriveFolder, DriveFolderList, DriveListFoldersInput,
+  DrivePullResult, DriveSyncInput, DriveSyncResult, DriveTargetFolderInput, OpenStorageInput,
+  SavedImage, StorageInfo, UiLanguage, SaveApiKeyInput, KeyRef, TranscribeInput, SummaryInput,
+  ExportInput, ExportResult, HudAction, HudSnapshot,
 } from "../types/meeting";
 
 type Commands = {
@@ -16,19 +20,28 @@ type Commands = {
   google_cancel_login: [undefined, null];
   google_logout: [undefined, AuthState];
   google_get_auth_state: [undefined, AuthState];
-  drive_sync_meeting: [MeetingRef, DriveSyncResult];
+  drive_sync_meeting: [DriveSyncInput, DriveSyncResult];
   drive_pull_meetings: [undefined, DrivePullResult];
+  drive_list_folders: [DriveListFoldersInput, DriveFolderList];
+  drive_create_folder: [DriveCreateFolderInput, DriveFolder];
+  drive_get_target_folder: [undefined, DriveFolder | null];
+  drive_set_target_folder: [DriveTargetFolderInput, DriveFolder | null];
   save_api_key: [SaveApiKeyInput, null];
   has_api_key: [KeyRef, boolean];
   delete_api_key: [KeyRef, null];
   transcribe_meeting_whisper: [TranscribeInput, TranscriptSegment[]];
+  transcribe_live_wasapi: [LiveWasapiInput, LiveWasapiResult];
   generate_meeting_summary: [SummaryInput, Meeting];
   export_meeting_file: [ExportInput, ExportResult];
+  get_storage_info: [undefined, StorageInfo];
+  open_local_storage: [OpenStorageInput, string];
+  pick_note_image: [undefined, SavedImage];
   list_meetings: [ListInput, MeetingPage];
   get_meeting: [MeetingRef, Meeting];
   create_meeting: [CreateMeetingInput, Meeting];
   update_meeting: [UpdateMeetingInput, Meeting];
   delete_meeting: [MeetingRef, null];
+  delete_recording: [ChildRef, Meeting];
   search_meetings: [SearchInput, SearchPage];
   save_transcript_segments: [SaveSegmentsInput, TranscriptSegment[]];
   upsert_bookmark: [BookmarkInput, Bookmark];
@@ -46,6 +59,10 @@ type Commands = {
   stop_wasapi_recording: [SessionRef, SavedRecording];
   set_wasapi_gains: [SessionRef & { mic: number; system: number }, null];
   import_audio_file: [MeetingRef, SavedRecording];
+  hud_sync_state: [HudSnapshot, null];
+  hud_ready: [undefined, HudSnapshot];
+  hud_set_expanded: [{ expanded: boolean }, boolean];
+  hud_action: [HudAction, null];
 };
 
 export function normalizeIpcError(error: unknown): IpcError {
@@ -77,6 +94,21 @@ export function formatIpcError(error: unknown, t: TranslationSchema, locale: str
   return message;
 }
 
+export function formatLiveSpeechError(
+  error: IpcError,
+  t: TranslationSchema,
+  locale: UiLanguage,
+  signedIn: boolean,
+): string {
+  if (error.messageKey === "reauth_required" && signedIn) {
+    return phase5[locale].googleAiNeedsReauth;
+  }
+  if (error.messageKey === "capture_unavailable") {
+    return t.transcript.unavailable;
+  }
+  return formatIpcError(error, t, locale);
+}
+
 async function call<K extends keyof Commands>(command: K, input: Commands[K][0]): Promise<Commands[K][1]> {
   try {
     return await invoke<Commands[K][1]>(command, input === undefined ? undefined : { input });
@@ -90,19 +122,51 @@ export const tauriApi = {
   googleCancelLogin: () => call("google_cancel_login", undefined),
   googleLogout: () => call("google_logout", undefined),
   googleAuthState: () => call("google_get_auth_state", undefined),
-  driveSync: (input: MeetingRef) => call("drive_sync_meeting", input),
+  driveSync: (input: DriveSyncInput) => call("drive_sync_meeting", input),
   drivePull: () => call("drive_pull_meetings", undefined),
+  driveListFolders: (input: DriveListFoldersInput) => call("drive_list_folders", input),
+  driveCreateFolder: (input: DriveCreateFolderInput) => call("drive_create_folder", input),
+  driveGetTargetFolder: () => call("drive_get_target_folder", undefined),
+  driveSetTargetFolder: (input: DriveTargetFolderInput) => call("drive_set_target_folder", input),
   saveApiKey: (input: SaveApiKeyInput) => call("save_api_key", input),
   hasApiKey: (input: KeyRef) => call("has_api_key", input),
   deleteApiKey: (input: KeyRef) => call("delete_api_key", input),
   transcribe: (input: TranscribeInput) => call("transcribe_meeting_whisper", input),
+  transcribeLiveWasapi: (input: LiveWasapiInput) => call("transcribe_live_wasapi", input),
+  async transcribeLiveChunk(bytes: Uint8Array<ArrayBuffer>, input: LiveChunkHeaders): Promise<TranscriptSegment[]> {
+    try {
+      return await invoke<TranscriptSegment[]>("transcribe_live_chunk", bytes.buffer, {
+        headers: {
+          "x-loopin-meeting-id": input.meetingId,
+          "x-loopin-session-id": input.sessionId,
+          "x-loopin-start-ms": String(input.startMs),
+          "x-loopin-end-ms": String(input.endMs),
+          "x-loopin-mime": input.mime,
+          "x-loopin-language": input.language,
+        },
+      });
+    } catch (error) {
+      throw normalizeIpcError(error);
+    }
+  },
   generateSummary: (input: SummaryInput) => call("generate_meeting_summary", input),
   exportMeeting: (input: ExportInput) => call("export_meeting_file", input),
+  getStorageInfo: () => call("get_storage_info", undefined),
+  openLocalStorage: (input: OpenStorageInput) => call("open_local_storage", input),
+  pickNoteImage: () => call("pick_note_image", undefined),
+  async saveNoteImage(bytes: Uint8Array<ArrayBuffer>) {
+    try {
+      return await invoke<SavedImage>("save_note_image", bytes.buffer);
+    } catch (error) {
+      throw normalizeIpcError(error);
+    }
+  },
   list_meetings: (input: ListInput) => call("list_meetings", input),
   get_meeting: (input: MeetingRef) => call("get_meeting", input),
   create_meeting: (input: CreateMeetingInput) => call("create_meeting", input),
   update_meeting: (input: UpdateMeetingInput) => call("update_meeting", input),
   delete_meeting: (input: MeetingRef) => call("delete_meeting", input),
+  deleteRecording: (input: ChildRef) => call("delete_recording", input),
   search_meetings: (input: SearchInput) => call("search_meetings", input),
   save_transcript_segments: (input: SaveSegmentsInput) => call("save_transcript_segments", input),
   upsert_bookmark: (input: BookmarkInput) => call("upsert_bookmark", input),
@@ -115,9 +179,9 @@ export const tauriApi = {
   async appendRecordingChunk(bytes: Uint8Array<ArrayBuffer>, input: ChunkHeaders) {
     try {
       return await invoke<ChunkAck>("append_recording_chunk", bytes.buffer, { headers: {
-        "x-meetlite-session-id": input.sessionId,
-        "x-meetlite-sequence": String(input.sequence),
-        "x-meetlite-active-ms": String(input.activeMs),
+        "x-loopin-session-id": input.sessionId,
+        "x-loopin-sequence": String(input.sequence),
+        "x-loopin-active-ms": String(input.activeMs),
       } });
     } catch (error) {
       throw normalizeIpcError(error);
@@ -131,4 +195,8 @@ export const tauriApi = {
   stopWasapi: (input: SessionRef) => call("stop_wasapi_recording", input),
   setWasapiGains: (input: Commands["set_wasapi_gains"][0]) => call("set_wasapi_gains", input),
   importAudio: (input: MeetingRef) => call("import_audio_file", input),
+  hudSyncState: (input: HudSnapshot) => call("hud_sync_state", input),
+  hudReady: () => call("hud_ready", undefined),
+  hudSetExpanded: (input: { expanded: boolean }) => call("hud_set_expanded", input),
+  hudAction: (input: HudAction) => call("hud_action", input),
 };

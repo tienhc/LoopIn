@@ -17,7 +17,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tokio::sync::oneshot;
 
 const RATE: u32 = 48_000;
@@ -129,7 +129,12 @@ where
                 }
             }
         },
-        move |_| error.store(true, Ordering::Release),
+        move |stream_error| {
+            // WASAPI continues delivering samples after a buffer discontinuity.
+            if stream_error.kind() != cpal::ErrorKind::Xrun {
+                error.store(true, Ordering::Release);
+            }
+        },
         None,
     )
 }
@@ -155,7 +160,7 @@ impl Source {
             overrun: Arc::new(AtomicBool::new(false)),
             admission: admission.clone(),
         };
-        // CPAL's WASAPI input builder enables loopback on a render device.
+        // CPAL's WASAPI / CoreAudio (macOS 14.2+ process tap) input builder enables loopback on a render device.
         let settings = config.config();
         let stream = match config.sample_format() {
             SampleFormat::I8 => stream::<i8>(&device, settings, producer, &status),
@@ -369,17 +374,28 @@ impl Mixer {
                     .sqrt()
                     .clamp(0., 1.)
             };
-            let _ = self.window.emit_to(
-                "main",
-                "recording:wasapi-level",
-                WasapiLevelEvent {
-                    session_id: self.journal.session.clone(),
-                    active_ms: self.current.session.active_ms,
-                    mic_rms: self.current.mic.then(|| rms(0)),
-                    loopback_rms: self.current.loopback.then(|| rms(1)),
-                    mix_rms: rms(2),
-                },
-            );
+            let level_event = WasapiLevelEvent {
+                session_id: self.journal.session.clone(),
+                active_ms: self.current.session.active_ms,
+                mic_rms: self.current.mic.then(|| rms(0)),
+                loopback_rms: self.current.loopback.then(|| rms(1)),
+                mix_rms: rms(2),
+            };
+            let _ = self
+                .window
+                .emit_to("main", "recording:wasapi-level", level_event.clone());
+            if self
+                .window
+                .app_handle()
+                .get_webview_window(crate::hud::HUD_LABEL)
+                .is_some()
+            {
+                let _ = self.window.app_handle().emit_to(
+                    crate::hud::HUD_LABEL,
+                    "recording:wasapi-level",
+                    level_event,
+                );
+            }
             self.sums = [0.; 3];
             self.meter_blocks = 0;
         }
@@ -448,10 +464,14 @@ pub async fn start(window: WebviewWindow, db: Database, input: StartWasapiInput)
     let (done, completed) = oneshot::channel();
     let request = input.clone();
     thread::Builder::new()
-        .name("meetlite-wasapi".into())
+        .name("loopin-wasapi".into())
         .spawn(move || {
             let build = || -> Result<Mixer> {
+                #[cfg(windows)]
                 let host = cpal::host_from_id(cpal::HostId::Wasapi)
+                    .map_err(|_| ErrorKey::CaptureUnavailable)?;
+                #[cfg(target_os = "macos")]
+                let host = cpal::host_from_id(cpal::HostId::CoreAudio)
                     .map_err(|_| ErrorKey::CaptureUnavailable)?;
                 let admission = Arc::new(AtomicBool::new(false));
                 let mic = request

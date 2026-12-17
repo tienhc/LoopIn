@@ -1,6 +1,6 @@
 ---
 name: google-desktop-oauth
-description: Implement or review MeetLite's Google Desktop OAuth loopback flow, token refresh, Drive v3 resumable sync and restore, and Windows-safe Drive names.
+description: Implement or review LoopIn's Google Desktop OAuth loopback flow, token refresh, Drive v3 resumable sync and restore, and Windows-safe Drive names.
 ---
 
 # Google Desktop OAuth and Drive
@@ -26,7 +26,7 @@ Read the repository `AGENTS.md` and PRD §4.4. Keep OAuth and Drive requests in 
 
 ## Drive v3 sync and restore
 
-- Create or reuse the app-managed `MeetLite_Data` folder and per-meeting folder `<YYYY-MM-DD>_<SanitizedTitle>_<ShortId>`. Store `meeting.json` and the recording with their correct MIME types and parent IDs. Reuse Drive IDs so repeat sync updates the same items. Pull/Restore must validate metadata and destination paths and stage files before committing locally.
+- Create or reuse the app-managed `LoopIn_Data` folder and per-meeting folder `<YYYY-MM-DD>_<SanitizedTitle>_<ShortId>`. Store `meeting.json` and the recording with their correct MIME types and parent IDs. Reuse Drive IDs so repeat sync updates the same items. Pull/Restore must validate metadata and destination paths and stage files before committing locally.
 - Initiate both file uploads with `uploadType=resumable` via `POST` for creates or `PATCH` for updates. Capture the returned `Location` as a sensitive session URL. Stream bounded file chunks with `PUT`, `Content-Length`, and `Content-Range: bytes <start>-<end>/<total>`. Use multiples of 256 KiB except for the final chunk. Handle `308` by reading the acknowledged `Range` and continuing at its last byte plus one, or at zero if absent.
 - After a connection interruption or transient server error, apply bounded backoff and send an empty `PUT` with `Content-Range: bytes */<total>` to check progress. Restart an expired session (`404`). Record completion only on `200` or `201`, and mark the meeting synced only after both files succeed. Emit progress using acknowledged bytes and stable status values for the localized Local Only, Syncing, Synced, and Error states. Keep the session URL out of logs, IPC progress events, and plaintext persistence.
 

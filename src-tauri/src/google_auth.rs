@@ -22,7 +22,10 @@ use tokio::{
 
 const SLOT: &str = "google_oauth_tokens";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
-const SCOPE: &str = "openid email profile https://www.googleapis.com/auth/drive.file";
+const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
+const GEMINI_RETRIEVER_SCOPE: &str = "https://www.googleapis.com/auth/generative-language.retriever";
+const GEMINI_BROAD_SCOPE: &str = "https://www.googleapis.com/auth/generative-language";
+const SCOPE: &str = "openid email profile https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform";
 
 #[derive(Default)]
 pub struct GoogleAuth {
@@ -44,6 +47,8 @@ pub enum AuthState {
         email: String,
         name: Option<String>,
         picture: Option<String>,
+        #[serde(rename = "geminiReady")]
+        gemini_ready: bool,
     },
 }
 
@@ -61,6 +66,10 @@ struct Credentials {
     access_token: String,
     refresh_token: String,
     expires_at: i64,
+    #[serde(default)]
+    drive_scope_v2: bool,
+    #[serde(default)]
+    gemini_scope_v2: bool,
     #[serde(flatten)]
     profile: Profile,
 }
@@ -183,6 +192,16 @@ fn signed_in(tokens: &Credentials) -> AuthState {
         email: tokens.profile.email.clone(),
         name: tokens.profile.name.clone(),
         picture: tokens.profile.picture.clone(),
+        gemini_ready: tokens.gemini_scope_v2,
+    }
+}
+
+fn has_gemini_scope(scope: Option<&str>) -> bool {
+    match scope {
+        None => true,
+        Some(value) => value
+            .split_whitespace()
+            .any(|entry| entry == GEMINI_RETRIEVER_SCOPE || entry == GEMINI_BROAD_SCOPE),
     }
 }
 
@@ -196,6 +215,8 @@ impl GoogleAuth {
             .map(|tokens| tokens.profile.sub)
             .ok_or_else(|| {
                 if self.expired.load(Ordering::Acquire) {
+                    #[cfg(debug_assertions)]
+                    eprintln!("loopin_auth_reauth reason=subject_missing_expired");
                     ErrorKey::ReauthRequired
                 } else {
                     ErrorKey::AuthRequired
@@ -219,22 +240,32 @@ impl GoogleAuth {
         })
     }
 
-    pub async fn get_valid_access_token(
+    async fn get_valid_token_locked(
         &self,
         window: &WebviewWindow,
         client: &Client,
         rejected: Option<&str>,
+        require_gemini: bool,
     ) -> Result<(String, String)> {
         let _lock = self.refresh.lock().await;
         let mut tokens = read_tokens()?.ok_or_else(|| {
             if self.expired.load(Ordering::Acquire) {
+                #[cfg(debug_assertions)]
+                eprintln!("loopin_auth_reauth reason=tokens_missing_expired");
                 ErrorKey::ReauthRequired
             } else {
                 ErrorKey::AuthRequired
             }
         })?;
+        if !tokens.drive_scope_v2 {
+            #[cfg(debug_assertions)]
+            eprintln!("loopin_auth_reauth reason=missing_drive_scope_v2");
+            self.invalidate(window)?;
+            return Err(ErrorKey::ReauthRequired.into());
+        }
         if tokens.expires_at > Utc::now().timestamp() + 120
             && rejected != Some(tokens.access_token.as_str())
+            && (!require_gemini || tokens.gemini_scope_v2)
         {
             return Ok((tokens.access_token, tokens.profile.sub));
         }
@@ -255,23 +286,98 @@ impl GoogleAuth {
             let status = response.status();
             if status.is_client_error() {
                 let body: serde_json::Value = cloud::json(response, 65536).await?;
-                if body.get("error").and_then(|error| error.as_str()) == Some("invalid_grant") {
+                let oauth_err = body.get("error").and_then(|error| error.as_str());
+                if oauth_err == Some("invalid_grant") {
+                    #[cfg(debug_assertions)]
+                    eprintln!(
+                        "loopin_auth_reauth reason=refresh_invalid_grant status={}",
+                        status.as_u16()
+                    );
                     self.invalidate(window)?;
                     return Err(ErrorKey::ReauthRequired.into());
                 }
+                #[cfg(debug_assertions)]
+                eprintln!(
+                    "loopin_auth_refresh_client_error status={} error={}",
+                    status.as_u16(),
+                    oauth_err.unwrap_or("-")
+                );
             } else if status.is_server_error() {
                 return Err(ErrorKey::Network.into());
             }
             return Err(ErrorKey::OAuthFailed.into());
         }
         let response: TokenResponse = cloud::json(response, 65536).await?;
-        tokens.expires_at = expiry(&response)?;
+        let expires_at = match expiry(&response) {
+            Ok(expires_at) => expires_at,
+            Err(_) => {
+                #[cfg(debug_assertions)]
+                eprintln!("loopin_auth_reauth reason=refresh_invalid_expiry_or_scope");
+                self.invalidate(window)?;
+                return Err(ErrorKey::ReauthRequired.into());
+            }
+        };
+        tokens.expires_at = expires_at;
         tokens.access_token = response.access_token;
+        tokens.drive_scope_v2 = true;
+        let prev_gemini_scope = tokens.gemini_scope_v2;
+        if let Some(scope_str) = response.scope.as_deref().filter(|s| !s.trim().is_empty()) {
+            tokens.gemini_scope_v2 = has_gemini_scope(Some(scope_str));
+        }
         if let Some(refresh) = response.refresh_token.filter(|value| !value.is_empty()) {
             tokens.refresh_token = refresh;
         }
         write_tokens(&tokens)?;
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "loopin_auth_scopes stage=refresh drive={} gemini={} scopes={}",
+            tokens.drive_scope_v2,
+            tokens.gemini_scope_v2,
+            response.scope.as_deref().unwrap_or("-")
+        );
+        if prev_gemini_scope != tokens.gemini_scope_v2 {
+            emit(window, &signed_in(&tokens));
+        }
+        if require_gemini && !tokens.gemini_scope_v2 {
+            #[cfg(debug_assertions)]
+            eprintln!("loopin_auth_reauth reason=missing_gemini_scope_post_refresh");
+            return Err(ErrorKey::ReauthRequired.into());
+        }
         Ok((tokens.access_token, tokens.profile.sub))
+    }
+
+    pub async fn get_valid_access_token(
+        &self,
+        window: &WebviewWindow,
+        client: &Client,
+        rejected: Option<&str>,
+    ) -> Result<(String, String)> {
+        self.get_valid_token_locked(window, client, rejected, false)
+            .await
+    }
+
+    pub async fn get_valid_gemini_access_token(
+        &self,
+        window: &WebviewWindow,
+        client: &Client,
+        rejected: Option<&str>,
+    ) -> Result<String> {
+        let (access_token, _) = self
+            .get_valid_token_locked(window, client, rejected, true)
+            .await?;
+        Ok(access_token)
+    }
+
+    pub async fn mark_gemini_scope_missing(&self, window: &WebviewWindow) -> Result<()> {
+        let _refresh = self.refresh.lock().await;
+        if let Some(mut tokens) = read_tokens()? {
+            if tokens.gemini_scope_v2 {
+                tokens.gemini_scope_v2 = false;
+                write_tokens(&tokens)?;
+                emit(window, &signed_in(&tokens));
+            }
+        }
+        Ok(())
     }
 
     pub async fn reject_access_token(&self, window: &WebviewWindow, rejected: &str) -> Result<()> {
@@ -302,7 +408,7 @@ fn expiry(response: &TokenResponse) -> Result<i64> {
         || response.scope.as_ref().is_some_and(|scope| {
             !scope
                 .split_whitespace()
-                .any(|entry| entry == "https://www.googleapis.com/auth/drive.file")
+                .any(|entry| entry == DRIVE_SCOPE)
         })
     {
         return Err(ErrorKey::InvalidResponse.into());
@@ -537,10 +643,19 @@ async fn complete_login(
             })
             .ok_or(ErrorKey::OAuthFailed)?;
         let sub = profile.sub.clone();
+        let gemini_scope_v2 = has_gemini_scope(token.scope.as_deref());
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "loopin_auth_scopes stage=login drive=true gemini={} scopes={}",
+            gemini_scope_v2,
+            token.scope.as_deref().unwrap_or("-")
+        );
         let credentials = Credentials {
             access_token: token.access_token,
             refresh_token,
             expires_at,
+            drive_scope_v2: true,
+            gemini_scope_v2,
             profile,
         };
         write_tokens(&credentials)?;
@@ -584,7 +699,7 @@ pub fn bind_account(db: &mut rusqlite::Connection, subject: &str) -> Result<()> 
         .optional()?;
     if owner.as_deref() != Some(subject) {
         tx.execute("UPDATE meetings SET drive_folder_id=NULL, drive_meta_file_id=NULL, drive_media_file_id=NULL, last_synced_at=NULL, sync_status='local_only'", [])?;
-        tx.execute("INSERT INTO drive_account VALUES (1, ?1, NULL) ON CONFLICT(singleton) DO UPDATE SET account_sub=?1, root_folder_id=NULL", params![subject])?;
+        tx.execute("INSERT INTO drive_account (singleton, account_sub, root_folder_id, target_folder_id, target_folder_name) VALUES (1, ?1, NULL, NULL, NULL) ON CONFLICT(singleton) DO UPDATE SET account_sub=?1, root_folder_id=NULL, target_folder_id=NULL, target_folder_name=NULL", params![subject])?;
         tx.execute(
             "DELETE FROM app_settings WHERE key='drive_root_folder_id'",
             [],
@@ -640,6 +755,14 @@ pub async fn google_get_auth_state(window: WebviewWindow) -> Result<AuthState> {
         return Ok(AuthState::SigningIn);
     }
     let _refresh = auth.refresh.lock().await;
+    if let Some(tokens) = read_tokens()? {
+        if !tokens.drive_scope_v2 {
+            auth.invalidate(&window)?;
+            return Ok(AuthState::SignedOut {
+                reason: Some("session_expired"),
+            });
+        }
+    }
     let state = auth.state()?;
     if matches!(state, AuthState::SignedIn { .. }) {
         let subject = auth.subject()?;
@@ -774,5 +897,25 @@ mod tests {
                 assert!(html.contains(text), "{locale} {status}");
             }
         }
+    }
+
+    #[test]
+    fn detects_gemini_oauth_scopes() {
+        assert!(has_gemini_scope(Some(
+            "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/generative-language.retriever"
+        )));
+        assert!(has_gemini_scope(Some(
+            "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform"
+        )));
+        assert!(has_gemini_scope(Some(
+            "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/generative-language"
+        )));
+        assert!(!has_gemini_scope(Some(
+            "openid email https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/cloud-platform"
+        )));
+        assert!(!has_gemini_scope(Some(
+            "openid email https://www.googleapis.com/auth/drive"
+        )));
+        assert!(has_gemini_scope(None));
     }
 }

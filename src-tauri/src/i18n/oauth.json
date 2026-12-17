@@ -1,20 +1,20 @@
 {
   "vi": {
     "successTitle": "Đăng nhập thành công",
-    "success": "Đăng nhập thành công! Bạn có thể đóng tab này và quay lại MeetLite.",
+    "success": "Đăng nhập thành công! Bạn có thể đóng tab này và quay lại LoopIn.",
     "errorTitle": "Đăng nhập chưa hoàn tất",
-    "error": "Không thể hoàn tất đăng nhập. Bạn có thể đóng tab này và thử lại trong MeetLite."
+    "error": "Không thể hoàn tất đăng nhập. Bạn có thể đóng tab này và thử lại trong LoopIn."
   },
   "en": {
     "successTitle": "Sign-in successful",
-    "success": "Sign-in successful! You may close this tab and return to MeetLite.",
+    "success": "Sign-in successful! You may close this tab and return to LoopIn.",
     "errorTitle": "Sign-in incomplete",
-    "error": "Sign-in could not be completed. You may close this tab and try again in MeetLite."
+    "error": "Sign-in could not be completed. You may close this tab and try again in LoopIn."
   },
   "ja": {
     "successTitle": "ログイン完了",
-    "success": "ログインが完了しました。このタブを閉じてMeetLiteに戻ってください。",
+    "success": "ログインが完了しました。このタブを閉じてLoopInに戻ってください。",
     "errorTitle": "ログイン未完了",
-    "error": "ログインを完了できませんでした。このタブを閉じてMeetLiteで再試行してください。"
+    "error": "ログインを完了できませんでした。このタブを閉じてLoopInで再試行してください。"
   }
 }

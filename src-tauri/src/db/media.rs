@@ -82,7 +82,11 @@ pub fn retry_cleanup(db: &mut Connection, root: &Path) -> Result<()> {
             continue;
         };
         let attached: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM meetings WHERE media_path IN (?1, ?2))",
+            "SELECT EXISTS(
+                SELECT 1 FROM meetings WHERE media_path IN (?1, ?2)
+                UNION ALL
+                SELECT 1 FROM meeting_recordings WHERE media_path IN (?1, ?2)
+            )",
             (name, format!("recordings/{name}")),
             |row| row.get(0),
         )?;

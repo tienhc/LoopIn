@@ -1,19 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { FolderOpen, LogIn, Sparkles, X } from "lucide-react";
+import { AudioTestPanel } from "./AudioTestPanel";
 import { languages, useTranslation } from "../i18n";
 import { phase5 } from "../i18n/phase5";
 import { useComposition } from "../lib/useDraft";
 import { formatIpcError, normalizeIpcError, tauriApi } from "../services/tauriApi";
+import { useAuthStore } from "../store/useAuthStore";
 import { useSettingsStore } from "../store/useSettingsStore";
+import { useStorageStore } from "../store/useStorageStore";
 import type { AiProvider, IpcError, Settings, SettingInput, SpokenLanguage, SummaryLanguage, WhisperLanguage, WhisperProvider } from "../types/meeting";
 
-const providers = ["openai", "groq", "gemini", "custom"] as const;
+const providers = ["gemini", "groq", "openai", "custom"] as const;
+const whisperProviders = ["gemini", "groq", "openai"] as const;
 const spokenLanguages = ["vi-VN", "en-US", "ja-JP"] as const;
 
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const { t, language } = useTranslation();
   const copy = phase5[language];
   const { settings, pending, error, save } = useSettingsStore();
+  const { auth, pending: authPending, login } = useAuthStore();
+  const storageInfo = useStorageStore((state) => state.info);
+  const [storageError, setStorageError] = useState<string | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const composing = useRef(false);
   useEffect(() => {
@@ -33,7 +40,67 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       <h2 id="settings-heading">{t.settings.title}</h2>
       <button type="button" className="icon-button" aria-label={t.common.dismiss} onClick={onClose}><X size={20} aria-hidden="true" /></button>
     </div>
+    <AudioTestPanel />
+    {storageInfo && (
+      <section className="phase-panel" aria-labelledby="local-storage-heading">
+        <div className="phase-heading">
+          <h3 id="local-storage-heading">{t.settings.localStorage}</h3>
+          <button type="button" className="tool-button" onClick={async () => {
+            setStorageError(null);
+            try {
+              await tauriApi.openLocalStorage({ meetingId: null });
+            } catch (err) {
+              setStorageError(formatIpcError(normalizeIpcError(err), t, language));
+            }
+          }}>
+            <FolderOpen size={14} aria-hidden="true" />
+            <span>{t.settings.openFolder}</span>
+          </button>
+        </div>
+        <code className="storage-path-box">{storageInfo.dataDir}</code>
+        {storageError && <p className="error-text" role="alert">{storageError}</p>}
+      </section>
+    )}
     {settings && <>
+      <section className="phase-panel" aria-labelledby="google-ai-quick-heading">
+        <div className="phase-heading">
+          <h3 id="google-ai-quick-heading" className="ai-section-title">
+            <Sparkles size={14} aria-hidden="true" />
+            <span>{copy.gemini}</span>
+          </h3>
+          {auth?.status === "signed_in" ? (
+            auth.geminiReady ? (
+              (settings.aiProvider !== "gemini" || settings.whisperProvider !== "gemini") && (
+                <button type="button" className="tool-button" disabled={pending}
+                  onClick={async () => {
+                    if (settings.aiProvider !== "gemini") await save({ key: "ai_provider", value: "gemini" });
+                    if (settings.whisperProvider !== "gemini") await save({ key: "whisper_provider", value: "gemini" });
+                  }}>
+                  {copy.useGoogleForAi}
+                </button>
+              )
+            ) : (
+              <button type="button" className="tool-button" disabled={authPending} onClick={() => void login(language)}>
+                <LogIn size={14} aria-hidden="true" />
+                <span>{copy.googleAiReauthAction}</span>
+              </button>
+            )
+          ) : (
+            <button type="button" className="tool-button" disabled={authPending || auth?.status === "signing_in"}
+              onClick={() => void login(language)}>
+              <LogIn size={14} aria-hidden="true" />
+              <span>{auth?.status === "signing_in" ? copy.signingIn : copy.signIn}</span>
+            </button>
+          )}
+        </div>
+        <p className="audio-test-status">
+          {auth?.status === "signed_in"
+            ? (auth.geminiReady
+                ? copy.googleAiReady.replace("{email}", auth.email)
+                : copy.googleAiNeedsReauth)
+            : copy.googleAiNeedsLogin}
+        </p>
+      </section>
       <div className="phase-grid">
         <label>{t.settings.spokenLanguage}<select value={settings.spokenLanguage} disabled={pending}
           onChange={(event) => void save({ key: "spoken_language", value: event.currentTarget.value as SpokenLanguage })}>
@@ -41,7 +108,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </select></label>
         <label>{t.settings.whisperProvider}<select value={settings.whisperProvider} disabled={pending}
           onChange={(event) => void save({ key: "whisper_provider", value: event.currentTarget.value as WhisperProvider })}>
-          {providers.slice(0, 2).map((provider) => <option key={provider} value={provider}>{copy[provider]}</option>)}
+          {whisperProviders.map((provider) => <option key={provider} value={provider}>{copy[provider]}</option>)}
         </select></label>
         <label>{t.settings.whisperLanguage}<select value={settings.whisperLanguage} disabled={pending}
           onChange={(event) => void save({ key: "whisper_language", value: event.currentTarget.value as WhisperLanguage })}>
@@ -58,10 +125,13 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           {languages.map((lang) => <option key={lang} value={lang}>{t.languageNames[lang]}</option>)}
         </select></label>
       </div>
-      <ProviderSettings key={settings.aiProvider} settings={settings} save={save} pending={pending} />
+      {settings.aiProvider !== "gemini" && (
+        <ProviderSettings key={settings.aiProvider} settings={settings} save={save} pending={pending} />
+      )}
       <h3>{t.settings.apiKey}</h3>
       {providers.map((provider) => <Credential key={provider === "custom" ? settings.summaryEndpoint?.baseUrl ?? provider : provider} provider={provider}
-        enabled={provider !== "custom" || settings.summaryEndpoint !== null} />)}
+        enabled={provider !== "custom" || settings.summaryEndpoint !== null}
+        optionalWithGoogle={provider === "gemini" && auth?.status === "signed_in" && auth.geminiReady} />)}
     </>}
     {error && <p role="alert" className="error-text">{formatIpcError(error, t, language)}</p>}
   </dialog>;
@@ -95,7 +165,11 @@ function ProviderSettings({ settings, save, pending }: { settings: Settings; sav
   </fieldset>;
 }
 
-function Credential({ provider, enabled }: { provider: AiProvider; enabled: boolean }) {
+function Credential({ provider, enabled, optionalWithGoogle = false }: {
+  provider: AiProvider;
+  enabled: boolean;
+  optionalWithGoogle?: boolean;
+}) {
   const { t, language } = useTranslation();
   const copy = phase5[language];
   const [configured, setConfigured] = useState<boolean | null>(null);
@@ -128,7 +202,7 @@ function Credential({ provider, enabled }: { provider: AiProvider; enabled: bool
     }
   }
   return <div className="credential-row">
-    <div><strong>{copy[provider]}</strong> {configured !== null && <small>{configured ? copy.configured : copy.notSet}</small>}</div>
+    <div><strong>{copy[provider]}</strong> {configured !== null && <small>{configured ? copy.configured : (optionalWithGoogle ? copy.optionalWithGoogle : copy.notSet)}</small>}</div>
     <div className="phase-actions">
       {editing ? <>
         <input ref={input} aria-label={t.settings.apiKey} type="password" autoComplete="off" spellCheck={false}

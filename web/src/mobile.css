@@ -1,0 +1,119 @@
+@import "../../src/index.css";
+@source "../../src";
+
+:root[data-web-app="true"] .export-feedback {
+  bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+:root[data-can-screen="false"] .recorder-bar .segments button:first-child {
+  display: none;
+}
+
+:root[data-web-app="true"] .hud-reopen-btn {
+  display: none;
+}
+
+.web-drawer-backdrop {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-shell[data-sidebar-collapsed="false"] .sidebar {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: min(300px, 86vw);
+    z-index: 50;
+    box-shadow: var(--shadow);
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .web-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    border: 0;
+    padding: 0;
+    background: rgba(15, 15, 15, 0.38);
+  }
+
+  .page-topbar {
+    flex-wrap: wrap;
+    padding-top: max(6px, env(safe-area-inset-top));
+    padding-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+  }
+
+  .topbar-title {
+    max-width: 48vw;
+  }
+
+  .topbar-actions {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .page-scroll {
+    padding: 16px 14px calc(48px + env(safe-area-inset-bottom));
+  }
+
+  .workspace-body[data-inspector-open="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .inspector-drawer {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: min(360px, 94vw);
+    z-index: 50;
+    box-shadow: var(--shadow);
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .ai-action-group,
+  .recorder-toolbar,
+  .player-controls {
+    flex-wrap: wrap;
+  }
+
+  .ai-action-group select {
+    max-width: 100%;
+  }
+
+  .meeting-row .delete-meeting,
+  .action-row .action-row-buttons {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 900px) and (pointer: coarse) {
+  .recorder-audio .input-level:nth-of-type(2) {
+    display: none;
+  }
+
+  input[type="text"],
+  input[type="search"],
+  input[type="password"],
+  input[type="url"],
+  input[type="date"],
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  .icon-button,
+  .primary-button,
+  .secondary-button,
+  .danger-button,
+  .tool-button,
+  .ghost-button {
+    min-height: 36px;
+  }
+}

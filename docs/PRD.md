@@ -1,4 +1,4 @@
-# MeetLite — Product Requirements Document (PRD)
+# LoopIn — Product Requirements Document (PRD)
 
 ## 1. Product Overview
 A super-lightweight, fast, offline-first Windows Desktop Meeting Assistant built with **Tauri v2 (Rust + React/TypeScript)** and packaged as a standalone Windows `.exe` installer (NSIS & MSI). Users can record meetings (specific application window or native WASAPI audio), take Markdown notes linked to timestamps, transcribe speech to text, generate multilingual AI summaries, and sign in with their own Google account to sync data to their personal Google Drive.
@@ -51,7 +51,7 @@ A super-lightweight, fast, offline-first Windows Desktop Meeting Assistant built
 - **Credentials:** `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` loaded via compile-time `option_env!` with `.env` dev fallback.
 - **Scope:** `openid email profile https://www.googleapis.com/auth/drive.file`.
 - **Flow (Rust):** PKCE (`code_verifier`, `S256` `code_challenge`) + `state`, ephemeral `tokio::net::TcpListener` on `127.0.0.1:0`, open external system browser via `tauri-plugin-opener` with `hl=<lang>`, handle `/callback`, return localized HTML success/error page (`vi`/`en`/`ja`), exchange code via `reqwest`, store tokens in `keyring`, auto-refresh silently when expired.
-- **Drive Sync:** Auto-create `MeetLite_Data` root folder; per-meeting subfolder `<YYYY-MM-DD>_<SanitizedTitle>_<ShortId>` containing `meeting.json` + recording file uploaded via Drive v3 **Resumable Upload API** emitting progress events. Status badges: `Local Only`, `Syncing...`, `Synced to Drive`, `Sync Error`. Support "Sync Now" and "Pull/Restore from Drive".
+- **Drive Sync:** Auto-create `LoopIn_Data` root folder; per-meeting subfolder `<YYYY-MM-DD>_<SanitizedTitle>_<ShortId>` containing `meeting.json` + recording file uploaded via Drive v3 **Resumable Upload API** emitting progress events. Status badges: `Local Only`, `Syncing...`, `Synced to Drive`, `Sync Error`. Support "Sync Now" and "Pull/Restore from Drive".
 
 ### 4.5 AI Summary (BYOK) & Export
 - **AI Summary:** Configurable OpenAI-compatible endpoint (OpenAI / Groq / Gemini OpenAI-compat) with BYOK key in `keyring`. Selectable output language: `Match UI`, `Tiếng Việt`, `English`, `日本語`. Generates Executive Summary, Key Decisions, and interactive Action Items (Assignee, Due Date, Completed toggle).

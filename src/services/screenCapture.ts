@@ -202,7 +202,7 @@ export class ScreenCapture {
   private keepRendererActive() {
     if (!navigator.locks) return;
     const hold = new Promise<void>((resolve) => { this.releaseWakeLock = resolve; });
-    void navigator.locks.request("meetlite-capture", () => hold).catch(() => {});
+    void navigator.locks.request("loopin-capture", () => hold).catch(() => {});
   }
 
   private startRecorder(stream: MediaStream) {
@@ -277,6 +277,10 @@ export class ScreenCapture {
       for (const sample of samples) squares += sample * sample;
       return Math.min(1, Math.sqrt(squares / samples.length));
     }) as [number, number] | undefined ?? [0, 0];
+  }
+
+  audioStream(): MediaStream | null {
+    return this.destination?.stream ?? null;
   }
 
   setGains(mic: number, system: number) {

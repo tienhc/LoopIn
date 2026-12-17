@@ -1,9 +1,10 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { useMeetingStore } from "../store/useMeetingStore";
 import type {
   IpcError, LiveSegmentInput, Meeting, RecordingErrorEvent, RecoveryEntry, SavedRecording,
-  SpokenLanguage, WasapiLevelEvent,
+  SpokenLanguage, TranscriptSegment, UiLanguage, WasapiLevelEvent,
 } from "../types/meeting";
 import { recordingError, ScreenCapture, type ScreenSource } from "./screenCapture";
 import { speechService } from "./speechService";
@@ -27,7 +28,7 @@ type State = {
   micLevel: number;
   systemLevel: number;
   error: IpcError | null;
-  speechError: boolean;
+  speechError: IpcError | null;
   speechEnabled: boolean;
   interim: string;
   recovery: RecoveryEntry[];
@@ -37,7 +38,7 @@ export const useRecorder = create<State>(() => ({
   meetingId: null, sessionId: null, mode: "screen", status: "idle", elapsedMs: 0,
   micLevel: 0, systemLevel: 0, source: null, systemHint: false, switching: false, pendingTransport: false,
   gains: { mic: { value: 1, muted: false }, system: { value: 1, muted: false } },
-  error: null, speechError: false, speechEnabled: false, interim: "", recovery: [],
+  error: null, speechError: null, speechEnabled: false, interim: "", recovery: [],
 }));
 const get = useRecorder.getState;
 const set = useRecorder.setState;
@@ -52,6 +53,11 @@ class RecorderService {
   private recovering?: Promise<RecoveryEntry[]>;
   private startup?: Promise<void>;
   private speechWrites = Promise.resolve();
+  private speechGen = 0;
+  private abortSpeech?: () => void;
+  private liveQueue = Promise.resolve();
+  private livePending = 0;
+  private liveBackoffMs = 0;
   private stopTask?: Promise<void>;
   private gainTimer?: ReturnType<typeof setTimeout>;
 
@@ -99,21 +105,23 @@ class RecorderService {
     }));
   }
 
-  isSupported = speechService.isSupported;
+  get isSupported() {
+    return isTauri() || speechService.isSupported;
+  }
 
   setMode(mode: CaptureMode) {
     if (get().status === "idle") set({ mode, error: null });
   }
 
   async start(meeting: Meeting) {
-    if (get().status !== "idle" || meeting.media) return;
+    if (get().status !== "idle") return;
     const { mode } = get();
     const meetingId = meeting.card.id;
     const sessionId = crypto.randomUUID();
     this.language = meeting.card.spokenLanguage;
     set({
       meetingId, sessionId, status: "starting", elapsedMs: 0, error: null,
-      micLevel: 0, systemLevel: 0, systemHint: false, source: null, interim: "", speechError: false,
+      micLevel: 0, systemLevel: 0, systemHint: false, source: null, interim: "", speechError: null,
     });
     try {
       if (mode === "import") {
@@ -178,7 +186,7 @@ class RecorderService {
   }
 
   private onPause(elapsedMs: number) {
-    speechService.stop();
+    this.stopSpeech();
     set({ status: "paused", elapsedMs, micLevel: 0, systemLevel: 0, interim: "" });
   }
 
@@ -220,7 +228,7 @@ class RecorderService {
 
   private async finalize(sessionId: string) {
     set({ status: "saving", interim: "", switching: false });
-    speechService.stop();
+    this.stopSpeech();
     clearInterval(this.timer);
     clearTimeout(this.gainTimer);
     try {
@@ -265,33 +273,224 @@ class RecorderService {
   }
 
   setSpeech(enabled: boolean) {
-    speechService.stop();
-    set({ speechEnabled: enabled, interim: "", speechError: false });
+    this.stopSpeech();
+    set({ speechEnabled: enabled, interim: "", speechError: null });
     this.startSpeech();
   }
 
   setLanguage(meetingId: string, language: SpokenLanguage) {
     if (get().meetingId !== meetingId) return;
     this.language = language;
-    speechService.stop();
-    set({ interim: "", speechError: false });
+    this.stopSpeech();
+    set({ interim: "", speechError: null });
     this.startSpeech();
   }
 
+  private stopSpeech() {
+    this.speechGen++;
+    this.abortSpeech?.();
+    this.abortSpeech = undefined;
+    this.liveBackoffMs = 0;
+    speechService.stop();
+  }
+
   private startSpeech() {
-    const { meetingId, status, speechEnabled } = get();
-    if (!meetingId || status !== "recording" || !speechEnabled) return;
-    void speechService.start({
-      language: this.language, elapsed: () => this.elapsed(meetingId) ?? 0,
-      onInterim: (interim) => set({ interim }),
-      onUnavailable: () => set({ speechError: true, interim: "" }),
-      onSegment: (segment) => this.saveSpeech(meetingId, segment),
+    this.abortSpeech?.();
+    this.abortSpeech = undefined;
+    speechService.stop();
+    const gen = ++this.speechGen;
+    this.liveBackoffMs = 0;
+    const { meetingId, sessionId, status, speechEnabled } = get();
+    if (!meetingId || !sessionId || status !== "recording" || !speechEnabled) return;
+    if (!isTauri()) {
+      void speechService.start({
+        language: this.language,
+        elapsed: () => this.elapsed(meetingId) ?? 0,
+        onInterim: (interim) => set({ interim }),
+        onUnavailable: () => set({ speechError: recordingError("capture_unavailable"), interim: "" }),
+        onSegment: (segment) => this.saveSpeech(meetingId, sessionId, segment),
+      });
+      return;
+    }
+    if (this.screen) {
+      void this.runScreenLiveLoop(gen, meetingId, sessionId, this.screen);
+    } else {
+      const startMs = Math.floor((this.elapsed(meetingId) ?? 0) / 1000) * 1000;
+      void this.runWasapiLiveLoop(gen, meetingId, sessionId, startMs);
+    }
+  }
+
+  private waitLive(gen: number, ms: number, onAbort?: () => void): Promise<boolean> {
+    if (gen !== this.speechGen) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this.abortSpeech === cancel) this.abortSpeech = undefined;
+        resolve(ok);
+      };
+      const cancel = () => {
+        onAbort?.();
+        done(false);
+      };
+      this.abortSpeech = cancel;
+      const timer = setTimeout(() => done(gen === this.speechGen), ms);
     });
   }
 
-  private saveSpeech(meetingId: string, segment: LiveSegmentInput) {
+  private applyLiveResult(meetingId: string, sessionId: string, segments: TranscriptSegment[]) {
+    for (const segment of segments) {
+      const lang = segment.language === "und" ? (this.language.slice(0, 2) as UiLanguage) : segment.language;
+      this.saveSpeech(meetingId, sessionId, {
+        id: segment.id,
+        startMs: segment.startMs,
+        endMs: segment.endMs,
+        text: segment.text,
+        language: lang,
+      });
+    }
+  }
+
+  private handleLiveError(gen: number, failure: unknown): "fatal" | "rate_limited" | "retry" {
+    if (gen !== this.speechGen) return "fatal";
+    const err = normalizeIpcError(failure);
+    if (err.messageKey === "rate_limited") {
+      this.liveBackoffMs = Math.min(20_000, Math.max(6_000, this.liveBackoffMs * 2 || 6_000));
+      return "rate_limited";
+    }
+    if (["auth_required", "reauth_required", "key_missing", "gemini_api_disabled"].includes(err.messageKey)) {
+      set({ speechError: err, interim: "" });
+      this.stopSpeech();
+      return "fatal";
+    }
+    return "retry";
+  }
+
+  private async runWasapiLiveLoop(gen: number, meetingId: string, sessionId: string, startMs: number) {
+    let cursorMs = startMs;
+    let failures = 0;
+    while (gen === this.speechGen && get().status === "recording" && get().speechEnabled) {
+      if (!await this.waitLive(gen, 2_000 + this.liveBackoffMs)) break;
+      if (gen !== this.speechGen || get().status !== "recording" || !get().speechEnabled) break;
+      try {
+        const result = await tauriApi.transcribeLiveWasapi({
+          meetingId, sessionId, fromMs: cursorMs, minMs: 4_500, language: this.language,
+        });
+        if (gen !== this.speechGen) break;
+        failures = 0;
+        this.liveBackoffMs = 0;
+        cursorMs = Math.max(cursorMs, result.nextMs);
+        if (result.segments.length > 0) {
+          set({ speechError: null });
+          this.applyLiveResult(meetingId, sessionId, result.segments);
+        }
+      } catch (error) {
+        const kind = this.handleLiveError(gen, error);
+        if (kind === "fatal") break;
+        if (kind === "retry") {
+          failures++;
+          if (failures >= 4) {
+            set({ speechError: normalizeIpcError(error), interim: "" });
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  private async runScreenLiveLoop(gen: number, meetingId: string, sessionId: string, screen: ScreenCapture) {
+    const stream = screen.audioStream();
+    if (!stream || typeof MediaRecorder === "undefined") {
+      set({ speechError: recordingError("capture_unavailable"), interim: "" });
+      return;
+    }
+    const mimeType = ["audio/webm;codecs=opus", "audio/webm"].find((item) => MediaRecorder.isTypeSupported(item));
+    if (!mimeType) {
+      set({ speechError: recordingError("unsupported_media"), interim: "" });
+      return;
+    }
+    let failures = 0;
+    while (gen === this.speechGen && get().status === "recording" && get().speechEnabled && screen.audioStream()) {
+      const sliceStartMs = this.elapsed(meetingId) ?? 0;
+      let hadAudio = Math.max(...screen.levels()) >= 0.004;
+      const meter = setInterval(() => {
+        if (Math.max(...screen.levels()) >= 0.004) hadAudio = true;
+      }, 250);
+      let rec: MediaRecorder;
+      const chunks: Blob[] = [];
+      let stopped: Promise<void>;
+      try {
+        rec = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 });
+        rec.ondataavailable = ({ data }) => {
+          if (data.size > 0) chunks.push(data);
+        };
+        stopped = new Promise<void>((resolve) => {
+          rec.onstop = () => resolve();
+          rec.onerror = () => resolve();
+        });
+        rec.start();
+      } catch {
+        clearInterval(meter);
+        set({ speechError: recordingError("unsupported_media"), interim: "" });
+        return;
+      }
+
+      const proceed = await this.waitLive(gen, 6_000 + this.liveBackoffMs, () => {
+        clearInterval(meter);
+        if (rec.state === "recording") {
+          try { rec.stop(); } catch { /* Ignore teardown race on stop. */ }
+        }
+      });
+      clearInterval(meter);
+      if (rec.state === "recording") {
+        try {
+          rec.stop();
+          await stopped;
+        } catch { /* Ignore teardown race on stop. */ }
+      }
+      if (Math.max(...screen.levels()) >= 0.004) hadAudio = true;
+      if (!proceed || gen !== this.speechGen || get().status !== "recording" || !get().speechEnabled) break;
+
+      const sliceEndMs = Math.max(sliceStartMs + 1, this.elapsed(meetingId) ?? sliceStartMs + 6_000);
+      const blob = new Blob(chunks, { type: "audio/webm" });
+      if (!hadAudio || blob.size < 256 || this.livePending >= 2) continue;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const lang = this.language;
+      this.livePending++;
+      this.liveQueue = this.liveQueue.then(async () => {
+        if (gen !== this.speechGen) return;
+        try {
+          const segments = await tauriApi.transcribeLiveChunk(bytes, {
+            meetingId, sessionId, startMs: sliceStartMs, endMs: sliceEndMs, mime: "audio/webm", language: lang,
+          });
+          if (gen !== this.speechGen) return;
+          failures = 0;
+          this.liveBackoffMs = 0;
+          if (segments.length > 0) {
+            set({ speechError: null });
+            this.applyLiveResult(meetingId, sessionId, segments);
+          }
+        } catch (error) {
+          const kind = this.handleLiveError(gen, error);
+          if (kind === "retry") {
+            failures++;
+            if (failures >= 4) {
+              set({ speechError: normalizeIpcError(error), interim: "" });
+              this.stopSpeech();
+            }
+          }
+        }
+      }).finally(() => {
+        this.livePending = Math.max(0, this.livePending - 1);
+      });
+    }
+  }
+
+  private saveSpeech(meetingId: string, sessionId: string, segment: LiveSegmentInput) {
     this.speechWrites = this.speechWrites.then(async () => {
-      const input = { meetingId, segments: [segment] };
+      const input = { meetingId, segments: [{ ...segment, recordingId: sessionId }] };
       let segments;
       try {
         segments = await tauriApi.save_transcript_segments(input);

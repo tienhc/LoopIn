@@ -24,7 +24,7 @@ use uuid::Uuid;
 const API: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const FOLDER: &str = "application/vnd.google-apps.folder";
-const ROOT: &str = "MeetLite_Data";
+const ROOT: &str = "LoopIn_Data";
 const FIELDS: &str = "id,name,mimeType,size,sha256Checksum,parents,trashed,appProperties";
 const CHUNK: usize = 4 * 1024 * 1024;
 const METADATA_MAX: usize = 32 * 1024 * 1024;
@@ -50,8 +50,8 @@ impl DriveFile {
         safe_id(&self.id)
             && !self.trashed
             && (parent == "root" || self.parents.iter().any(|id| id == parent))
-            && self.app_properties.get("meetliteRole").map(String::as_str) == Some(role)
-            && self.app_properties.get("meetliteId").map(String::as_str) == key
+            && self.app_properties.get("loopinRole").map(String::as_str) == Some(role)
+            && self.app_properties.get("loopinId").map(String::as_str) == key
     }
 
     fn checksum_matches(&self, size: u64, sha: &str) -> bool {
@@ -76,6 +76,23 @@ struct Bundle {
     bookmarks: Vec<Bookmark>,
     action_items: Vec<ActionItem>,
     media: Option<RemoteMedia>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recordings: Vec<RemoteRecording>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoteRecording {
+    id: String,
+    sort_order: u32,
+    recording_mode: RecordingMode,
+    duration_ms: Ms,
+    created_at: Ms,
+    file_name: String,
+    file_id: String,
+    mime: MediaMime,
+    size_bytes: u64,
+    sha256: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -173,6 +190,47 @@ fn safe_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn validate_folder_name(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 128
+        || trimmed
+            .chars()
+            .any(|ch| ch == '\0' || ch.is_control() || ch == '/' || ch == '\\')
+    {
+        return Err(ErrorKey::InvalidInput.into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn read_target_folder(db: &rusqlite::Connection) -> Result<Option<DriveFolder>> {
+    let row: Option<(Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT target_folder_id, target_folder_name FROM drive_account WHERE singleton=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((Some(id), Some(name))) if safe_id(&id) && !name.trim().is_empty() => {
+            Some(DriveFolder { id, name })
+        }
+        _ => None,
+    })
+}
+
+fn write_target_folder(db: &rusqlite::Connection, folder: Option<&DriveFolder>) -> Result<()> {
+    let (id, name) = match folder {
+        Some(folder) => (Some(folder.id.as_str()), Some(folder.name.as_str())),
+        None => (None, None),
+    };
+    db.execute(
+        "UPDATE drive_account SET target_folder_id=?1, target_folder_name=?2 WHERE singleton=1",
+        params![id, name],
+    )?;
+    Ok(())
 }
 
 fn transient(status: StatusCode) -> bool {
@@ -301,10 +359,10 @@ impl<'a> Drive<'a> {
         if !safe_id(parent) || key.is_some_and(|id| !safe_id(id)) {
             return Err(ErrorKey::InvalidRestore.into());
         }
-        let mut filter = format!("'{parent}' in parents and trashed = false and appProperties has {{ key='meetliteRole' and value='{role}' }}");
+        let mut filter = format!("'{parent}' in parents and trashed = false and appProperties has {{ key='loopinRole' and value='{role}' }}");
         if let Some(key) = key {
             filter.push_str(&format!(
-                " and appProperties has {{ key='meetliteId' and value='{key}' }}"
+                " and appProperties has {{ key='loopinId' and value='{key}' }}"
             ));
         }
         if let Some(mime) = mime {
@@ -316,7 +374,7 @@ impl<'a> Drive<'a> {
             .into_iter()
             .filter(|file| {
                 if role == "meeting" && key.is_none() {
-                    let key = file.app_properties.get("meetliteId").map(String::as_str);
+                    let key = file.app_properties.get("loopinId").map(String::as_str);
                     key.is_some_and(|key| valid::id(key).is_ok()) && file.matches(parent, role, key)
                 } else {
                     file.matches(parent, role, key)
@@ -344,6 +402,48 @@ impl<'a> Drive<'a> {
             .ok_or(ErrorKey::InvalidResponse.into())
     }
 
+    async fn resolve_root_id(&self) -> Result<String> {
+        let file = self.get("root").await?.ok_or(ErrorKey::NotFound)?;
+        if file.mime_type != FOLDER || file.trashed || !safe_id(&file.id) {
+            return Err(ErrorKey::InvalidResponse.into());
+        }
+        Ok(file.id)
+    }
+
+    async fn verify_folder(&self, id: &str) -> Result<DriveFolder> {
+        if id == "root" {
+            return Ok(DriveFolder {
+                id: "root".into(),
+                name: "root".into(),
+            });
+        }
+        if !safe_id(id) {
+            return Err(ErrorKey::InvalidInput.into());
+        }
+        let file = self.get(id).await?.ok_or(ErrorKey::NotFound)?;
+        if file.trashed || file.mime_type != FOLDER {
+            return Err(ErrorKey::NotFound.into());
+        }
+        Ok(DriveFolder {
+            id: file.id,
+            name: file.name,
+        })
+    }
+
+    async fn find_meeting_folder(&self, meeting_id: &str) -> Result<Option<DriveFile>> {
+        valid::id(meeting_id)?;
+        let filter = format!(
+            "trashed = false and mimeType = '{FOLDER}' and appProperties has {{ key='loopinRole' and value='meeting' }} and appProperties has {{ key='loopinId' and value='{meeting_id}' }}"
+        );
+        Ok(self.list(&filter).await?.into_iter().find(|file| {
+            safe_id(&file.id)
+                && !file.trashed
+                && file.mime_type == FOLDER
+                && file.app_properties.get("loopinRole").map(String::as_str) == Some("meeting")
+                && file.app_properties.get("loopinId").map(String::as_str) == Some(meeting_id)
+        }))
+    }
+
     async fn folder(
         &self,
         parent: &str,
@@ -353,15 +453,27 @@ impl<'a> Drive<'a> {
         existing: Option<DriveFile>,
     ) -> Result<DriveFile> {
         if let Some(file) = existing {
-            if file.name == name {
+            let needs_move = parent != "root" && !file.parents.iter().any(|id| id == parent);
+            if file.name == name && !needs_move {
                 return Ok(file);
             }
+            let remove_parents = if needs_move && !file.parents.is_empty() {
+                Some(file.parents.join(","))
+            } else {
+                None
+            };
             let response = self
                 .retry(|client| {
-                    client
+                    let mut request = client
                         .patch(format!("{API}/{}", file.id))
-                        .query(&[("fields", FIELDS)])
-                        .json(&json!({"name": name}))
+                        .query(&[("fields", FIELDS)]);
+                    if needs_move {
+                        request = request.query(&[("addParents", parent)]);
+                        if let Some(remove) = &remove_parents {
+                            request = request.query(&[("removeParents", remove.as_str())]);
+                        }
+                    }
+                    request.json(&json!({"name": name}))
                 })
                 .await?;
             cloud::status(&response)?;
@@ -442,7 +554,7 @@ impl<'a> Drive<'a> {
                 (id, Method::POST, UPLOAD.to_owned(), meta)
             }
         };
-        let boundary = format!("meetlite-{}", Uuid::new_v4());
+        let boundary = format!("loopin-{}", Uuid::new_v4());
         let mut multipart = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").into_bytes();
         multipart.extend_from_slice(&body);
         multipart.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
@@ -474,7 +586,15 @@ impl<'a> Drive<'a> {
         Ok(id)
     }
 
-    async fn media(&self, parent: &str, key: &str, media: &Media) -> Result<RemoteMedia> {
+    async fn media(
+        &self,
+        parent: &str,
+        meeting_id: &str,
+        lookup_key: &str,
+        fallback_key: Option<&str>,
+        name: &str,
+        media: &Media,
+    ) -> Result<RemoteMedia> {
         let path = media.playback_path.as_ref().ok_or(ErrorKey::NotFound)?;
         let mut file = File::open(path).await.map_err(|_| ErrorKey::DiskIo)?;
         let size = file.metadata().await.map_err(|_| ErrorKey::DiskIo)?.len();
@@ -493,12 +613,24 @@ impl<'a> Drive<'a> {
         }
         let sha256 = format!("{:x}", hash.finalize());
         let mime = valid::enum_text(media.mime);
-        let name = format!("recording.{}", db::media::extension(media.mime));
-        let existing = self
-            .children(parent, "media", Some(key), None)
+        let mut existing = self
+            .children(parent, "media", Some(lookup_key), None)
             .await?
             .into_iter()
             .next();
+        let mut active_key = lookup_key;
+        if existing.is_none() {
+            if let Some(fallback) = fallback_key {
+                existing = self
+                    .children(parent, "media", Some(fallback), None)
+                    .await?
+                    .into_iter()
+                    .next();
+                if existing.is_some() {
+                    active_key = fallback;
+                }
+            }
+        }
         if let Some(existing) = &existing {
             if existing.mime_type == mime && existing.checksum_matches(size, &sha256) {
                 return Ok(RemoteMedia {
@@ -525,7 +657,7 @@ impl<'a> Drive<'a> {
                 (
                     Method::POST,
                     UPLOAD.into(),
-                    properties(&name, &mime, parent, "media", Some(key), Some(&id)),
+                    properties(name, &mime, parent, "media", Some(active_key), Some(&id)),
                 )
             };
             let response = self
@@ -542,7 +674,7 @@ impl<'a> Drive<'a> {
                 let remote = self
                     .get(&id)
                     .await?
-                    .filter(|file| file.matches(parent, "media", Some(key)))
+                    .filter(|file| file.matches(parent, "media", Some(active_key)))
                     .ok_or(ErrorKey::Conflict)?;
                 if remote.mime_type == mime && remote.checksum_matches(size, &sha256) {
                     break;
@@ -570,31 +702,31 @@ impl<'a> Drive<'a> {
                 })
                 .ok_or(ErrorKey::InvalidResponse)?;
             let upload_id = Uuid::new_v4();
-            emit_progress(self.window, key, upload_id, "media", "uploading", 0, size);
+            emit_progress(self.window, meeting_id, upload_id, "media", "uploading", 0, size);
             let transfer = self
-                .upload_chunks(&session, &mut file, key, upload_id, size, &mime)
+                .upload_chunks(&session, &mut file, meeting_id, upload_id, size, &mime)
                 .await;
             if let Ok(remote) = transfer {
                 if remote.id != id
-                    || !remote.matches(parent, "media", Some(key))
+                    || !remote.matches(parent, "media", Some(active_key))
                     || remote.mime_type != mime
                     || !remote.checksum_matches(size, &sha256)
                 {
-                    emit_progress(self.window, key, upload_id, "media", "error", 0, size);
+                    emit_progress(self.window, meeting_id, upload_id, "media", "error", 0, size);
                     return Err(ErrorKey::InvalidResponse.into());
                 }
-                emit_progress(self.window, key, upload_id, "media", "complete", size, size);
+                emit_progress(self.window, meeting_id, upload_id, "media", "complete", size, size);
                 break;
             }
             let error = transfer.unwrap_err();
-            emit_progress(self.window, key, upload_id, "media", "error", 0, size);
+            emit_progress(self.window, meeting_id, upload_id, "media", "error", 0, size);
             if !error.is_not_found() || restart == 2 {
                 return Err(error);
             }
             if let Some(remote) = self
                 .get(&id)
                 .await?
-                .filter(|file| file.matches(parent, "media", Some(key)))
+                .filter(|file| file.matches(parent, "media", Some(active_key)))
             {
                 if remote.mime_type == mime && remote.checksum_matches(size, &sha256) {
                     break;
@@ -728,9 +860,9 @@ fn properties(
     key: Option<&str>,
     id: Option<&str>,
 ) -> Value {
-    let mut metadata = json!({"name": name, "mimeType": mime, "parents": [parent], "appProperties": {"meetliteRole": role}});
+    let mut metadata = json!({"name": name, "mimeType": mime, "parents": [parent], "appProperties": {"loopinRole": role}});
     if let Some(key) = key {
-        metadata["appProperties"]["meetliteId"] = json!(key);
+        metadata["appProperties"]["loopinId"] = json!(key);
     }
     if let Some(id) = id {
         metadata["id"] = json!(id);
@@ -750,26 +882,100 @@ async fn push(
     drive: &Drive<'_>,
     db: &Database,
     meeting: Meeting,
-) -> Result<(String, String, Option<String>)> {
-    let root = drive.root(db).await?;
+    target_folder_id: Option<String>,
+    target_folder_name: Option<String>,
+    save_as_default: bool,
+) -> Result<(String, String, Option<String>, Vec<(String, String)>)> {
+    let root = if let Some(folder_id) = target_folder_id {
+        let mut verified = drive.verify_folder(&folder_id).await?;
+        if save_as_default {
+            if verified.id == "root" {
+                if let Some(label) = target_folder_name.filter(|v| !v.trim().is_empty()) {
+                    verified.name = label.trim().to_owned();
+                }
+            }
+            let saved = verified.clone();
+            db.run(move |db, _| write_target_folder(db, Some(&saved))).await?;
+        }
+        if verified.id == "root" {
+            drive.resolve_root_id().await?
+        } else {
+            verified.id
+        }
+    } else if let Some(saved) = db.run(|db, _| read_target_folder(db)).await? {
+        let verified = drive.verify_folder(&saved.id).await?;
+        if verified.id == "root" {
+            drive.resolve_root_id().await?
+        } else {
+            verified.id
+        }
+    } else {
+        drive.root(db).await?
+    };
     let card = meeting.card;
     let short = &card.id[..8];
     let title = names::sanitize_folder_name(&card.title);
     let name = format!("{}_{title}_{short}", names::meeting_date(card.created_at));
-    let existing = drive
+    let mut existing = drive
         .children(&root, "meeting", Some(&card.id), Some(FOLDER))
         .await?
         .into_iter()
         .next();
+    if existing.is_none() {
+        existing = drive.find_meeting_folder(&card.id).await?;
+    }
     let folder = drive
         .folder(&root, "meeting", Some(&card.id), &name, existing)
         .await?;
-    let media = match &meeting.media {
-        Some(media) => Some(drive.media(&folder.id, &card.id, media).await?),
-        None => None,
+    let mut recordings = Vec::with_capacity(meeting.recordings.len());
+    let mut synced_clips = Vec::with_capacity(meeting.recordings.len());
+    if !meeting.recordings.is_empty() {
+        for (index, clip) in meeting.recordings.iter().enumerate() {
+            let ext = db::media::extension(clip.media.mime);
+            let file_name = if index == 0 {
+                format!("recording.{ext}")
+            } else {
+                format!("recording_{}_{}.{ext}", index + 1, &clip.id[..8])
+            };
+            let fallback = (index == 0).then_some(card.id.as_str());
+            let uploaded = drive
+                .media(&folder.id, &card.id, &clip.id, fallback, &file_name, &clip.media)
+                .await?;
+            synced_clips.push((clip.id.clone(), uploaded.file_id.clone()));
+            recordings.push(RemoteRecording {
+                id: clip.id.clone(),
+                sort_order: clip.sort_order,
+                recording_mode: clip.recording_mode,
+                duration_ms: clip.duration_ms,
+                created_at: clip.created_at,
+                file_name,
+                file_id: uploaded.file_id,
+                mime: uploaded.mime,
+                size_bytes: uploaded.size_bytes,
+                sha256: uploaded.sha256,
+            });
+        }
+    }
+    let media = if let Some(last) = recordings.last() {
+        Some(RemoteMedia {
+            file_id: last.file_id.clone(),
+            mime: last.mime,
+            size_bytes: last.size_bytes,
+            sha256: last.sha256.clone(),
+        })
+    } else if let Some(media) = &meeting.media {
+        let file_name = format!("recording.{}", db::media::extension(media.mime));
+        Some(
+            drive
+                .media(&folder.id, &card.id, &card.id, None, &file_name, media)
+                .await?,
+        )
+    } else {
+        None
     };
+    let schema_version = if recordings.len() > 1 { 2 } else { 1 };
     let bundle = Bundle {
-        schema_version: 1,
+        schema_version,
         meeting: BundleMeeting {
             id: card.id.clone(),
             title: card.title,
@@ -786,6 +992,7 @@ async fn push(
         bookmarks: meeting.bookmarks,
         action_items: meeting.action_items,
         media,
+        recordings,
     };
     let upload_id = Uuid::new_v4();
     let body = serde_json::to_vec(&bundle).map_err(|_| ErrorKey::Internal)?;
@@ -815,7 +1022,12 @@ async fn push(
         total,
     );
     let metadata = metadata?;
-    Ok((folder.id, metadata, bundle.media.map(|media| media.file_id)))
+    Ok((
+        folder.id,
+        metadata,
+        bundle.media.map(|media| media.file_id),
+        synced_clips,
+    ))
 }
 
 #[tauri::command]
@@ -824,9 +1036,14 @@ pub async fn drive_sync_meeting(
     input: Option<Value>,
 ) -> Result<DriveSyncResult> {
     check_window(&window)?;
-    let input: MeetingRef =
+    let input: DriveSyncInput =
         serde_json::from_value(input.unwrap_or_default()).map_err(|_| ErrorKey::InvalidInput)?;
     valid::id(&input.meeting_id)?;
+    if let Some(folder_id) = input.target_folder_id.as_deref() {
+        if folder_id != "root" && !safe_id(folder_id) {
+            return Err(ErrorKey::InvalidInput.into());
+        }
+    }
     let key = input.meeting_id;
     let auth = window.state::<GoogleAuth>();
     let _operation = auth.operation.try_lock().map_err(|_| ErrorKey::Busy)?;
@@ -862,7 +1079,15 @@ pub async fn drive_sync_meeting(
         .await?;
     sync_event(&window, &key, SyncStatus::Syncing);
     let updated = meeting.card.updated_at;
-    let result = push(&drive, &db, meeting).await;
+    let result = push(
+        &drive,
+        &db,
+        meeting,
+        input.target_folder_id,
+        input.target_folder_name,
+        input.save_as_default,
+    )
+    .await;
     let work_key = key.clone();
     let (status, synced_at, failure) = db.run(move |db, _| {
         let current: Option<i64> = db.query_row("SELECT updated_at FROM meetings WHERE id=?1", [&work_key], |row| row.get(0)).optional()?;
@@ -874,10 +1099,16 @@ pub async fn drive_sync_meeting(
             return Ok((SyncStatus::LocalOnly, 0, Some(ErrorKey::Conflict.into())));
         }
         match result {
-            Ok((folder, meta, media)) => {
+            Ok((folder, meta, media, clips)) => {
                 let now = chrono::Utc::now().timestamp_millis() as u64;
                 db.execute("UPDATE meetings SET drive_folder_id=?2, drive_meta_file_id=?3, drive_media_file_id=?4,
                     last_synced_at=?5, sync_status='synced' WHERE id=?1", params![work_key, folder, meta, media, now as i64])?;
+                for (clip_id, file_id) in clips {
+                    db.execute(
+                        "UPDATE meeting_recordings SET drive_media_file_id=?2 WHERE id=?1 AND meeting_id=?3",
+                        params![clip_id, file_id, work_key],
+                    )?;
+                }
                 Ok((SyncStatus::Synced, now, None))
             }
             Err(error) => {
@@ -961,9 +1192,38 @@ async fn download(
     Ok(pending)
 }
 
+fn validate_remote_file_meta(
+    mode: RecordingMode,
+    mime: MediaMime,
+    file_id: &str,
+    size_bytes: u64,
+    sha256: &str,
+) -> Result<()> {
+    let compatible = match mode {
+        RecordingMode::Screen => mime == MediaMime::VideoWebm,
+        RecordingMode::Wasapi => mime == MediaMime::AudioWav,
+        RecordingMode::Import => mime != MediaMime::VideoWebm,
+        RecordingMode::None => false,
+    };
+    if !compatible
+        || !safe_id(file_id)
+        || size_bytes == 0
+        || sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(ErrorKey::InvalidRestore.into());
+    }
+    valid::ms(size_bytes)
+}
+
 fn validate_bundle(bundle: &Bundle, key: &str) -> Result<()> {
     let meeting = &bundle.meeting;
-    if bundle.schema_version != 1 || meeting.id != key || meeting.updated_at < meeting.created_at {
+    if !(1..=2).contains(&bundle.schema_version)
+        || meeting.id != key
+        || meeting.updated_at < meeting.created_at
+    {
         return Err(ErrorKey::InvalidRestore.into());
     }
     valid::id(key)?;
@@ -978,43 +1238,78 @@ fn validate_bundle(bundle: &Bundle, key: &str) -> Result<()> {
     if let Some(summary) = &meeting.ai_summary {
         phase5::validate_summary(summary)?;
     }
-    match (&bundle.media, meeting.recording_mode) {
-        (None, RecordingMode::None) if meeting.duration_ms == 0 => {}
-        (Some(media), mode) => {
-            let compatible = match mode {
-                RecordingMode::Screen => media.mime == MediaMime::VideoWebm,
-                RecordingMode::Wasapi => media.mime == MediaMime::AudioWav,
-                RecordingMode::Import => media.mime != MediaMime::VideoWebm,
-                RecordingMode::None => false,
-            };
-            if !compatible
-                || !safe_id(&media.file_id)
-                || media.size_bytes == 0
-                || media.sha256.len() != 64
-                || !media
-                    .sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            {
+    if !bundle.recordings.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        let mut total_duration: Ms = 0;
+        for rec in &bundle.recordings {
+            valid::id(&rec.id)?;
+            if !seen.insert(rec.id.as_str()) {
                 return Err(ErrorKey::InvalidRestore.into());
             }
-            valid::ms(media.size_bytes)?;
+            valid::ms(rec.duration_ms)?;
+            valid::ms(rec.created_at)?;
+            validate_folder_name(&rec.file_name)?;
+            validate_remote_file_meta(
+                rec.recording_mode,
+                rec.mime,
+                &rec.file_id,
+                rec.size_bytes,
+                &rec.sha256,
+            )?;
+            total_duration = total_duration
+                .checked_add(rec.duration_ms)
+                .ok_or(ErrorKey::InvalidRestore)?;
         }
-        _ => return Err(ErrorKey::InvalidRestore.into()),
+        if total_duration != meeting.duration_ms {
+            return Err(ErrorKey::InvalidRestore.into());
+        }
+    } else {
+        match (&bundle.media, meeting.recording_mode) {
+            (None, RecordingMode::None) if meeting.duration_ms == 0 => {}
+            (Some(media), mode) => {
+                validate_remote_file_meta(
+                    mode,
+                    media.mime,
+                    &media.file_id,
+                    media.size_bytes,
+                    &media.sha256,
+                )?;
+            }
+            _ => return Err(ErrorKey::InvalidRestore.into()),
+        }
     }
-    if bundle
-        .transcript_segments
+    if bundle.transcript_segments.iter().any(|item| {
+        item.meeting_id != key
+            || item
+                .recording_id
+                .as_deref()
+                .is_some_and(|rid| valid::id(rid).is_err())
+    }) || bundle.bookmarks.iter().any(|item| {
+        item.meeting_id != key
+            || item
+                .recording_id
+                .as_deref()
+                .is_some_and(|rid| valid::id(rid).is_err())
+    }) || bundle
+        .action_items
         .iter()
         .any(|item| item.meeting_id != key)
-        || bundle.bookmarks.iter().any(|item| item.meeting_id != key)
-        || bundle
-            .action_items
-            .iter()
-            .any(|item| item.meeting_id != key)
     {
         return Err(ErrorKey::InvalidRestore.into());
     }
     Ok(())
+}
+
+struct PendingRestoreClip {
+    id: String,
+    sort_order: u32,
+    recording_mode: RecordingMode,
+    mime: MediaMime,
+    duration_ms: Ms,
+    created_at: Ms,
+    file_id: String,
+    local_name: String,
+    temp: tempfile::NamedTempFile,
 }
 
 fn insert_restore(
@@ -1023,7 +1318,7 @@ fn insert_restore(
     folder: String,
     meta: String,
     bundle: Bundle,
-    pending: Option<tempfile::NamedTempFile>,
+    pending_clips: Vec<PendingRestoreClip>,
 ) -> Result<bool> {
     let meeting = bundle.meeting;
     // Keep an existing local copy, including edits made while the download was in flight.
@@ -1036,28 +1331,39 @@ fn insert_restore(
         return Ok(false);
     }
     let root = db::media::checked_root(root).map_err(|_| ErrorKey::DiskIo)?;
-    let mut name = None;
-    let mut mime = None;
-    let mut media_id = None;
-    if let Some(media) = &bundle.media {
-        name = Some(format!(
-            "{}.{}",
-            Uuid::new_v4(),
-            db::media::extension(media.mime)
-        ));
-        mime = Some(valid::enum_text(media.mime));
-        media_id = Some(&media.file_id);
-        // Commit the orphan cleanup before publishing; remove it with the attachment commit.
-        db.execute("INSERT INTO media_cleanup VALUES (?1)", [&name])?;
+    for clip in &pending_clips {
+        // Commit orphan cleanup before publishing; remove it with the attachment commit.
+        db.execute("INSERT INTO media_cleanup VALUES (?1)", [&clip.local_name])?;
     }
+    let latest_clip = pending_clips.last();
+    let latest_name = latest_clip.map(|c| c.local_name.clone());
+    let latest_mime = latest_clip.map(|c| valid::enum_text(c.mime));
+    let latest_media_id = latest_clip.map(|c| c.file_id.clone());
     let tx = db.transaction()?;
     tx.execute("INSERT INTO meetings (id,title,created_at,updated_at,duration_ms,recording_mode,media_path,media_mime,
         spoken_language,notes_markdown,ai_summary_json,tags_json,sync_status,drive_folder_id,drive_meta_file_id,drive_media_file_id,last_synced_at)
         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'synced',?13,?14,?15,?16)", params![
             meeting.id, meeting.title, meeting.created_at as i64, meeting.updated_at as i64, meeting.duration_ms as i64, valid::enum_text(meeting.recording_mode),
-            name, mime, valid::enum_text(meeting.spoken_language), meeting.notes_markdown, meeting.ai_summary.as_ref().map(valid::json).transpose()?,
-            valid::json(&meeting.tags)?, folder, meta, media_id, chrono::Utc::now().timestamp_millis()
+            latest_name, latest_mime, valid::enum_text(meeting.spoken_language), meeting.notes_markdown, meeting.ai_summary.as_ref().map(valid::json).transpose()?,
+            valid::json(&meeting.tags)?, folder, meta, latest_media_id, chrono::Utc::now().timestamp_millis()
         ])?;
+    for clip in &pending_clips {
+        tx.execute(
+            "INSERT INTO meeting_recordings (id, meeting_id, sort_order, recording_mode, media_path, media_mime, duration_ms, created_at, drive_media_file_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                clip.id,
+                meeting.id,
+                clip.sort_order,
+                valid::enum_text(clip.recording_mode),
+                clip.local_name,
+                valid::enum_text(clip.mime),
+                clip.duration_ms as i64,
+                clip.created_at as i64,
+                clip.file_id
+            ],
+        )?;
+    }
     for segment in &bundle.transcript_segments {
         phase5::insert_segment(&tx, segment)?;
     }
@@ -1066,37 +1372,107 @@ fn insert_restore(
     }
     for bookmark in &bundle.bookmarks {
         valid::id(&bookmark.id)?;
+        if let Some(rid) = bookmark.recording_id.as_deref() {
+            valid::id(rid)?;
+        }
         valid::ms(bookmark.timestamp_ms)?;
         valid::ms(bookmark.created_at)?;
         valid::optional_text(bookmark.label.as_deref(), 256)?;
         tx.execute(
-            "INSERT INTO bookmarks VALUES (?1,?2,?3,?4,?5)",
+            "INSERT INTO bookmarks (id, meeting_id, recording_id, timestamp_ms, label, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6)",
             params![
                 bookmark.id,
                 bookmark.meeting_id,
+                bookmark.recording_id,
                 bookmark.timestamp_ms as i64,
                 bookmark.label,
                 bookmark.created_at as i64
             ],
         )?;
     }
-    let published = if let (Some(pending), Some(name)) = (pending, &name) {
-        tx.execute("DELETE FROM media_cleanup WHERE media_path=?1", [name])?;
-        let destination = root.join(name);
-        pending
-            .persist_noclobber(&destination)
-            .map_err(|_| ErrorKey::DiskIo)?;
-        Some(destination)
-    } else {
-        None
-    };
+    let mut published = Vec::with_capacity(pending_clips.len());
+    for clip in pending_clips {
+        tx.execute(
+            "DELETE FROM media_cleanup WHERE media_path=?1",
+            [&clip.local_name],
+        )?;
+        let destination = root.join(&clip.local_name);
+        if clip.temp.persist_noclobber(&destination).is_err() {
+            for path in published {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(ErrorKey::DiskIo.into());
+        }
+        published.push(destination);
+    }
     if let Err(error) = tx.commit() {
-        if let Some(path) = published {
+        for path in published {
             let _ = std::fs::remove_file(path);
         }
         return Err(error.into());
     }
     Ok(true)
+}
+
+async fn validate_and_download_clip(
+    drive: &Drive<'_>,
+    folder_id: &str,
+    meeting_id: &str,
+    root: &Path,
+    expected_name: &str,
+    remote: &RemoteMedia,
+    expected_duration: Ms,
+    clip_id: String,
+    sort_order: u32,
+    recording_mode: RecordingMode,
+    created_at: Ms,
+) -> Result<PendingRestoreClip> {
+    let mime = valid::enum_text(remote.mime);
+    let children = drive
+        .children(folder_id, "media", None, Some(&mime))
+        .await?;
+    let matching = children.into_iter().any(|file| {
+        let loopin_id = file.app_properties.get("loopinId").map(String::as_str);
+        (loopin_id == Some(clip_id.as_str()) || loopin_id == Some(meeting_id))
+            && file.id == remote.file_id
+            && file.name == expected_name
+            && file.checksum_matches(remote.size_bytes, &remote.sha256)
+    });
+    if !matching {
+        return Err(ErrorKey::InvalidRestore.into());
+    }
+    let checked_root = db::media::checked_root(root).map_err(|_| ErrorKey::DiskIo)?;
+    let file = download(drive, &checked_root, meeting_id, remote).await?;
+    let size = remote.size_bytes;
+    let media_mime = remote.mime;
+    let validated = tokio::task::spawn_blocking(move || -> Result<_> {
+        let input = file.reopen().map_err(|_| ErrorKey::DiskIo)?;
+        let duration = if media_mime == MediaMime::VideoWebm {
+            crate::recording::containers::validate_webm(input, size, &checked_root)?
+        } else {
+            crate::recording::containers::audio_duration(input, media_mime)
+                .map_err(|_| ErrorKey::InvalidRestore)?
+        };
+        if duration.abs_diff(expected_duration) > 250 {
+            return Err(ErrorKey::InvalidRestore.into());
+        }
+        Ok(file)
+    })
+    .await
+    .map_err(|_| ErrorKey::Internal)??;
+    let local_name = format!("{}.{}", Uuid::new_v4(), db::media::extension(remote.mime));
+    Ok(PendingRestoreClip {
+        id: clip_id,
+        sort_order,
+        recording_mode,
+        mime: remote.mime,
+        duration_ms: expected_duration,
+        created_at,
+        file_id: remote.file_id.clone(),
+        local_name,
+        temp: validated,
+    })
 }
 
 async fn pull_folder(
@@ -1106,7 +1482,7 @@ async fn pull_folder(
 ) -> Result<Option<String>> {
     let key = folder
         .app_properties
-        .get("meetliteId")
+        .get("loopinId")
         .cloned()
         .ok_or(ErrorKey::InvalidRestore)?;
     let meta = drive
@@ -1147,46 +1523,58 @@ async fn pull_folder(
     if local_revision.is_some() {
         return Ok(None);
     }
-    let pending = if let Some(remote) = &bundle.media {
-        let mime = valid::enum_text(remote.mime);
-        let matching = drive
-            .children(&folder.id, "media", Some(&key), Some(&mime))
-            .await?
-            .into_iter()
-            .any(|file| {
-                file.id == remote.file_id
-                    && file.name == format!("recording.{}", db::media::extension(remote.mime))
-                    && file.checksum_matches(remote.size_bytes, &remote.sha256)
-            });
-        if !matching {
-            return Err(ErrorKey::InvalidRestore.into());
+    let mut pending_clips = Vec::new();
+    if !bundle.recordings.is_empty() {
+        for rec in &bundle.recordings {
+            let remote = RemoteMedia {
+                file_id: rec.file_id.clone(),
+                mime: rec.mime,
+                size_bytes: rec.size_bytes,
+                sha256: rec.sha256.clone(),
+            };
+            pending_clips.push(
+                validate_and_download_clip(
+                    drive,
+                    &folder.id,
+                    &key,
+                    &root,
+                    &rec.file_name,
+                    &remote,
+                    rec.duration_ms,
+                    rec.id.clone(),
+                    rec.sort_order,
+                    rec.recording_mode,
+                    rec.created_at,
+                )
+                .await?,
+            );
         }
-        let root = db::media::checked_root(&root).map_err(|_| ErrorKey::DiskIo)?;
-        let file = download(drive, &root, &key, remote).await?;
-        let (mime, size, saved_duration) =
-            (remote.mime, remote.size_bytes, bundle.meeting.duration_ms);
-        Some(
-            tokio::task::spawn_blocking(move || -> Result<_> {
-                let input = file.reopen().map_err(|_| ErrorKey::DiskIo)?;
-                let duration = if mime == MediaMime::VideoWebm {
-                    crate::recording::containers::validate_webm(input, size, &root)?
-                } else {
-                    crate::recording::containers::audio_duration(input, mime)
-                        .map_err(|_| ErrorKey::InvalidRestore)?
-                };
-                if duration.abs_diff(saved_duration) > 250 {
-                    return Err(ErrorKey::InvalidRestore.into());
-                }
-                Ok(file)
-            })
-            .await
-            .map_err(|_| ErrorKey::Internal)??,
-        )
-    } else {
-        None
-    };
+    } else if let Some(remote) = &bundle.media {
+        let clip_id = bundle
+            .transcript_segments
+            .iter()
+            .find_map(|s| s.recording_id.clone())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let file_name = format!("recording.{}", db::media::extension(remote.mime));
+        pending_clips.push(
+            validate_and_download_clip(
+                drive,
+                &folder.id,
+                &key,
+                &root,
+                &file_name,
+                remote,
+                bundle.meeting.duration_ms,
+                clip_id,
+                0,
+                bundle.meeting.recording_mode,
+                bundle.meeting.updated_at,
+            )
+            .await?,
+        );
+    }
     let restored = db
-        .run(move |db, root| insert_restore(db, root, folder.id, meta.id, bundle, pending))
+        .run(move |db, root| insert_restore(db, root, folder.id, meta.id, bundle, pending_clips))
         .await?;
     Ok(restored.then_some(key))
 }
@@ -1202,13 +1590,35 @@ pub async fn drive_pull_meetings(window: WebviewWindow) -> Result<DrivePullResul
         auth: &auth,
         client: cloud::client(120)?,
     };
-    let root = drive.root(&db).await?;
+    let (_, sub) = drive
+        .auth
+        .get_valid_access_token(drive.window, &drive.client, None)
+        .await?;
+    db.run(move |db, _| bind_account(db, &sub)).await?;
     let mut result = DrivePullResult {
         restored_meeting_ids: Vec::new(),
         skipped_count: 0,
         failures: Vec::new(),
     };
-    for folder in drive.children(&root, "meeting", None, Some(FOLDER)).await? {
+    let filter = format!(
+        "trashed = false and mimeType = '{FOLDER}' and appProperties has {{ key='loopinRole' and value='meeting' }}"
+    );
+    let folders: Vec<DriveFile> = drive
+        .list(&filter)
+        .await?
+        .into_iter()
+        .filter(|file| {
+            safe_id(&file.id)
+                && !file.trashed
+                && file.mime_type == FOLDER
+                && file.app_properties.get("loopinRole").map(String::as_str) == Some("meeting")
+                && file
+                    .app_properties
+                    .get("loopinId")
+                    .is_some_and(|id| valid::id(id).is_ok())
+        })
+        .collect();
+    for folder in folders {
         let id = folder.id.clone();
         match pull_folder(&drive, &db, folder).await {
             Ok(Some(key)) => result.restored_meeting_ids.push(key),
@@ -1220,6 +1630,158 @@ pub async fn drive_pull_meetings(window: WebviewWindow) -> Result<DrivePullResul
         }
     }
     Ok(result)
+}
+
+#[tauri::command]
+pub async fn drive_list_folders(
+    window: WebviewWindow,
+    input: Option<Value>,
+) -> Result<DriveFolderList> {
+    check_window(&window)?;
+    let input: DriveListFoldersInput =
+        serde_json::from_value(input.unwrap_or_default()).map_err(|_| ErrorKey::InvalidInput)?;
+    if let Some(parent_id) = input.parent_id.as_deref() {
+        if parent_id != "root" && !safe_id(parent_id) {
+            return Err(ErrorKey::InvalidInput.into());
+        }
+    }
+    let auth = window.state::<GoogleAuth>();
+    let _operation = auth.operation.try_lock().map_err(|_| ErrorKey::Busy)?;
+    let drive = Drive {
+        window: &window,
+        auth: &auth,
+        client: cloud::client(30)?,
+    };
+    let parent_ref = input.parent_id.as_deref().unwrap_or("root");
+    let parent = drive.verify_folder(parent_ref).await?;
+    let filter = format!(
+        "'{parent_ref}' in parents and trashed = false and mimeType = '{FOLDER}'"
+    );
+    let mut folders: Vec<DriveFolder> = drive
+        .list(&filter)
+        .await?
+        .into_iter()
+        .filter(|file| {
+            safe_id(&file.id)
+                && !file.trashed
+                && file.mime_type == FOLDER
+                && file.app_properties.get("loopinRole").map(String::as_str) != Some("meeting")
+        })
+        .map(|file| DriveFolder {
+            id: file.id,
+            name: file.name,
+        })
+        .collect();
+    folders.sort_by(|left, right| {
+        left.name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Ok(DriveFolderList { parent, folders })
+}
+
+#[tauri::command]
+pub async fn drive_create_folder(
+    window: WebviewWindow,
+    input: Option<Value>,
+) -> Result<DriveFolder> {
+    check_window(&window)?;
+    let input: DriveCreateFolderInput =
+        serde_json::from_value(input.unwrap_or_default()).map_err(|_| ErrorKey::InvalidInput)?;
+    let name = validate_folder_name(&input.name)?;
+    if let Some(parent_id) = input.parent_id.as_deref() {
+        if parent_id != "root" && !safe_id(parent_id) {
+            return Err(ErrorKey::InvalidInput.into());
+        }
+    }
+    let auth = window.state::<GoogleAuth>();
+    let _operation = auth.operation.try_lock().map_err(|_| ErrorKey::Busy)?;
+    let drive = Drive {
+        window: &window,
+        auth: &auth,
+        client: cloud::client(30)?,
+    };
+    let parent_ref = input.parent_id.as_deref().unwrap_or("root");
+    let parent = drive.verify_folder(parent_ref).await?;
+    let parent_id = if parent.id == "root" {
+        "root"
+    } else {
+        parent.id.as_str()
+    };
+    let body = json!({
+        "name": name,
+        "mimeType": FOLDER,
+        "parents": [parent_id]
+    });
+    let response = drive
+        .retry(|client| client.post(API).query(&[("fields", FIELDS)]).json(&body))
+        .await?;
+    cloud::status(&response)?;
+    let file: DriveFile = cloud::json(response, 65536).await?;
+    Ok(DriveFolder {
+        id: file.id,
+        name: file.name,
+    })
+}
+
+#[tauri::command]
+pub async fn drive_get_target_folder(window: WebviewWindow) -> Result<Option<DriveFolder>> {
+    check_window(&window)?;
+    let auth = window.state::<GoogleAuth>();
+    let subject = auth.subject()?;
+    let db = window.state::<Database>();
+    db.run(move |db, _| {
+        bind_account(db, &subject)?;
+        read_target_folder(db)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn drive_set_target_folder(
+    window: WebviewWindow,
+    input: Option<Value>,
+) -> Result<Option<DriveFolder>> {
+    check_window(&window)?;
+    let input: DriveTargetFolderInput =
+        serde_json::from_value(input.unwrap_or_default()).map_err(|_| ErrorKey::InvalidInput)?;
+    if let Some(folder_id) = input.folder_id.as_deref() {
+        if folder_id != "root" && !safe_id(folder_id) {
+            return Err(ErrorKey::InvalidInput.into());
+        }
+    }
+    let auth = window.state::<GoogleAuth>();
+    let _operation = auth.operation.try_lock().map_err(|_| ErrorKey::Busy)?;
+    let db = window.state::<Database>();
+    let subject = auth.subject()?;
+    if let Some(folder_id) = input.folder_id {
+        let drive = Drive {
+            window: &window,
+            auth: &auth,
+            client: cloud::client(30)?,
+        };
+        let mut verified = drive.verify_folder(&folder_id).await?;
+        if verified.id == "root" {
+            if let Some(label) = input.folder_name.filter(|v| !v.trim().is_empty()) {
+                verified.name = label.trim().to_owned();
+            }
+        }
+        let saved = verified.clone();
+        db.run(move |db, _| {
+            bind_account(db, &subject)?;
+            write_target_folder(db, Some(&saved))
+        })
+        .await?;
+        Ok(Some(verified))
+    } else {
+        db.run(move |db, _| {
+            bind_account(db, &subject)?;
+            write_target_folder(db, None)
+        })
+        .await?;
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
@@ -1267,6 +1829,7 @@ mod tests {
             bookmarks: vec![],
             transcript_segments: vec![],
             media: None,
+            recordings: vec![],
         }
     }
 
@@ -1285,7 +1848,7 @@ mod tests {
                     "folder1".into(),
                     "meta1".into(),
                     original,
-                    None
+                    vec![]
                 )?);
                 let newer = bundle(&id, "Remote change", 5);
                 assert!(!insert_restore(
@@ -1294,7 +1857,7 @@ mod tests {
                     "folder1".into(),
                     "meta1".into(),
                     newer,
-                    None
+                    vec![]
                 )?);
                 assert_eq!(db::snapshot(db, root, &id)?.card.title, "Định kỳ 会議");
 
@@ -1309,13 +1872,114 @@ mod tests {
                     completed: false,
                     sort_order: 0,
                 });
-                assert!(
-                    insert_restore(db, root, "folder2".into(), "meta2".into(), invalid, None)
-                        .is_err()
-                );
+                assert!(insert_restore(
+                    db,
+                    root,
+                    "folder2".into(),
+                    "meta2".into(),
+                    invalid,
+                    vec![]
+                )
+                .is_err());
                 assert!(db::snapshot(db, root, &other).unwrap_err().is_not_found());
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn folder_name_validation_rejects_empty_controls_and_slashes() {
+        assert_eq!(validate_folder_name("  Team Meetings  ").unwrap(), "Team Meetings");
+        for bad in ["", "   ", "a/b", r"a\b", "bad\0name", "bad\nname"] {
+            assert!(validate_folder_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_folder_name(&"a".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn target_folder_persists_and_resets_when_switching_google_accounts() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = Database::open(directory.path().into()).unwrap();
+        database
+            .run_blocking(|db, _| {
+                bind_account(db, "sub-1")?;
+                assert_eq!(read_target_folder(db)?, None);
+                let chosen = DriveFolder {
+                    id: "folder_abc123".into(),
+                    name: "Work Meetings".into(),
+                };
+                write_target_folder(db, Some(&chosen))?;
+                assert_eq!(read_target_folder(db)?, Some(chosen.clone()));
+
+                bind_account(db, "sub-1")?;
+                assert_eq!(read_target_folder(db)?, Some(chosen));
+
+                bind_account(db, "sub-2")?;
+                assert_eq!(read_target_folder(db)?, None);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn drive_sync_input_accepts_legacy_and_folder_payloads() {
+        let id = Uuid::new_v4().to_string();
+        let legacy: DriveSyncInput = serde_json::from_value(json!({ "meetingId": id })).unwrap();
+        assert_eq!(legacy.meeting_id, id);
+        assert_eq!(legacy.target_folder_id, None);
+        assert!(!legacy.save_as_default);
+
+        let targeted: DriveSyncInput = serde_json::from_value(json!({
+            "meetingId": id,
+            "targetFolderId": "fld_123",
+            "targetFolderName": "Projects",
+            "saveAsDefault": true,
+        }))
+        .unwrap();
+        assert_eq!(targeted.target_folder_id.as_deref(), Some("fld_123"));
+        assert_eq!(targeted.target_folder_name.as_deref(), Some("Projects"));
+        assert!(targeted.save_as_default);
+    }
+
+    #[test]
+    fn v2_bundle_validates_multiple_recordings() {
+        let id = Uuid::new_v4().to_string();
+        let rec1 = Uuid::new_v4().to_string();
+        let rec2 = Uuid::new_v4().to_string();
+        let sha = "a".repeat(64);
+        let mut multi = bundle(&id, "Multi Drive", 2);
+        multi.schema_version = 2;
+        multi.meeting.recording_mode = RecordingMode::Wasapi;
+        multi.meeting.duration_ms = 300;
+        multi.recordings = vec![
+            RemoteRecording {
+                id: rec1.clone(),
+                sort_order: 0,
+                recording_mode: RecordingMode::Screen,
+                duration_ms: 100,
+                created_at: 1,
+                file_name: "recording.webm".into(),
+                file_id: "file_1".into(),
+                mime: MediaMime::VideoWebm,
+                size_bytes: 128,
+                sha256: sha.clone(),
+            },
+            RemoteRecording {
+                id: rec2.clone(),
+                sort_order: 1,
+                recording_mode: RecordingMode::Wasapi,
+                duration_ms: 200,
+                created_at: 2,
+                file_name: format!("recording_2_{}.wav", &rec2[..8]),
+                file_id: "file_2".into(),
+                mime: MediaMime::AudioWav,
+                size_bytes: 256,
+                sha256: sha,
+            },
+        ];
+        validate_bundle(&multi, &id).unwrap();
+
+        multi.meeting.duration_ms = 999;
+        assert!(validate_bundle(&multi, &id).is_err());
     }
 }

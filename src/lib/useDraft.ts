@@ -82,6 +82,22 @@ export function useDraft<T>(initialValue: T, save: (value: T) => Promise<void>, 
   }, [flush]);
 
   useEffect(() => {
+    if (
+      !composing.current
+      && !saving.current
+      && Object.is(current.current, saved.current)
+      && Object.is(queued.current, saved.current)
+      && !Object.is(initialValue, saved.current)
+    ) {
+      current.current = initialValue;
+      saved.current = initialValue;
+      queued.current = initialValue;
+      setValue(initialValue);
+      setDirty(false);
+    }
+  }, [initialValue]);
+
+  useEffect(() => {
     mounted.current = true;
     pendingFlushes.add(flush);
     return () => {

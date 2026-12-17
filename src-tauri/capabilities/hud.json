@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "hud",
+  "description": "Minimal floating HUD note-taking and capture-control commands for LoopIn.",
+  "windows": [
+    "hud"
+  ],
+  "local": true,
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-get-meeting",
+    "allow-update-meeting",
+    "allow-upsert-bookmark",
+    "allow-get-settings",
+    "allow-get-storage-info",
+    "allow-save-note-image",
+    "allow-pick-note-image",
+    "allow-hud-action",
+    "allow-hud-set-expanded",
+    "allow-hud-ready"
+  ]
+}

@@ -4,6 +4,8 @@ mod db;
 mod export;
 mod google_auth;
 mod google_drive;
+mod hud;
+mod images;
 mod ipc;
 mod names;
 mod recording;
@@ -12,12 +14,13 @@ mod secrets;
 use std::fs::OpenOptions;
 use tauri::Manager;
 
-fn trusted_app_url(url: &tauri::Url) -> bool {
+pub(crate) fn trusted_app_url(url: &tauri::Url) -> bool {
     url.username().is_empty()
         && url.password().is_none()
         && (matches!(
             (url.scheme(), url.host_str(), url.port()),
             ("http" | "https", Some("tauri.localhost"), None)
+                | ("tauri", Some("localhost"), None)
         ) || (tauri::is_dev()
             && matches!(
                 (url.scheme(), url.host_str(), url.port()),
@@ -61,7 +64,7 @@ fn setup_capture(window: &tauri::WebviewWindow) -> tauri::Result<()> {
             .add_PermissionRequested(&microphone, &mut token)
             .is_err()
         {
-            eprintln!("meetlite_microphone_handler_unavailable");
+            eprintln!("loopin_microphone_handler_unavailable");
         }
         if let Ok(screen) = core.cast::<ICoreWebView2_27>() {
             let handler = ScreenCaptureStartingEventHandler::create(Box::new(|sender, args| {
@@ -95,7 +98,7 @@ fn setup_capture(window: &tauri::WebviewWindow) -> tauri::Result<()> {
                 .add_ScreenCaptureStarting(&handler, &mut token)
                 .is_err()
             {
-                eprintln!("meetlite_screen_handler_unavailable");
+                eprintln!("loopin_screen_handler_unavailable");
             }
         }
         let app = window_for_failure;
@@ -118,7 +121,7 @@ fn setup_capture(window: &tauri::WebviewWindow) -> tauri::Result<()> {
             Ok(())
         }));
         if core.add_ProcessFailed(&failure, &mut token).is_err() {
-            eprintln!("meetlite_capture_failure_handler_unavailable");
+            eprintln!("loopin_capture_failure_handler_unavailable");
         }
     })
 }
@@ -142,18 +145,27 @@ pub fn run() -> tauri::Result<()> {
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(directory.join("meetlite.lock"))?;
+                .open(directory.join("loopin.lock"))?;
             lock.try_lock()?;
             app.manage(lock);
             app.manage(db::Database::open(directory)?);
             app.manage(recording::Recorder::default());
             app.manage(google_auth::GoogleAuth::default());
+            app.manage(hud::HudState::default());
             app.manage(ai_client::AiJobs::default());
             app.manage(export::ExportGate::default());
             let config = &app.config().app.windows[0];
             let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
                 .on_navigation(trusted_app_url)
                 .build()?;
+            let app_handle = app.handle().clone();
+            window.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    if let Some(hud_window) = app_handle.get_webview_window(hud::HUD_LABEL) {
+                        let _ = hud_window.destroy();
+                    }
+                }
+            });
             #[cfg(windows)]
             setup_capture(&window)?;
             #[cfg(not(windows))]
@@ -166,6 +178,7 @@ pub fn run() -> tauri::Result<()> {
             ipc::create_meeting,
             ipc::update_meeting,
             ipc::delete_meeting,
+            ipc::delete_recording,
             ipc::search_meetings,
             ipc::save_transcript_segments,
             ipc::upsert_bookmark,
@@ -190,12 +203,121 @@ pub fn run() -> tauri::Result<()> {
             google_auth::google_get_auth_state,
             google_drive::drive_sync_meeting,
             google_drive::drive_pull_meetings,
+            google_drive::drive_list_folders,
+            google_drive::drive_create_folder,
+            google_drive::drive_get_target_folder,
+            google_drive::drive_set_target_folder,
             ai_client::save_api_key,
             ai_client::has_api_key,
             ai_client::delete_api_key,
             ai_client::transcribe_meeting_whisper,
+            ai_client::transcribe_live_chunk,
+            ai_client::transcribe_live_wasapi,
             ai_client::generate_meeting_summary,
             export::export_meeting_file,
+            ipc::get_storage_info,
+            ipc::open_local_storage,
+            images::save_note_image,
+            images::pick_note_image,
+            hud::hud_sync_state,
+            hud::hud_ready,
+            hud::hud_set_expanded,
+            hud::hud_action,
         ])
         .run(tauri::generate_context!())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trusted_app_url;
+    use serde_json::Value;
+
+    fn merge_json_patch(target: &mut Value, patch: Value) {
+        match (target, patch) {
+            (Value::Object(dst), Value::Object(src)) => {
+                for (k, v) in src {
+                    if v.is_null() {
+                        dst.remove(&k);
+                    } else {
+                        merge_json_patch(dst.entry(k).or_insert(Value::Null), v);
+                    }
+                }
+            }
+            (dst, src) => *dst = src,
+        }
+    }
+
+    #[test]
+    fn trusted_app_url_accepts_windows_and_macos_app_origins() {
+        for ok in [
+            "http://tauri.localhost/",
+            "https://tauri.localhost/",
+            "tauri://localhost/",
+            "tauri://localhost/index.html?window=hud",
+        ] {
+            let url = tauri::Url::parse(ok).expect("valid url");
+            assert!(trusted_app_url(&url), "expected {ok} to be trusted");
+        }
+        for bad in [
+            "https://example.com/",
+            "tauri://evil.com/",
+            "tauri://user@localhost/",
+            "tauri://localhost:8080/",
+        ] {
+            let url = tauri::Url::parse(bad).expect("valid url");
+            assert!(!trusted_app_url(&url), "expected {bad} to be rejected");
+        }
+    }
+
+    #[test]
+    fn macos_bundle_config_and_assets_are_valid() {
+        let mut merged: Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid base tauri.conf.json");
+        let mac_overlay: Value = serde_json::from_str(include_str!("../tauri.macos.conf.json"))
+            .expect("valid tauri.macos.conf.json");
+        merge_json_patch(&mut merged, mac_overlay);
+
+        let parsed: tauri::utils::config::Config =
+            serde_json::from_value(merged.clone()).expect("merged macOS config conforms to Tauri v2 schema");
+        let targets = merged["bundle"]["targets"]
+            .as_array()
+            .expect("bundle.targets array");
+        assert!(targets.iter().any(|t| t == "app"));
+        assert!(targets.iter().any(|t| t == "dmg"));
+        assert!(!targets.iter().any(|t| t == "nsis" || t == "msi"));
+
+        let mac = &parsed.bundle.macos;
+        assert_eq!(mac.minimum_system_version.as_deref(), Some("14.2"));
+        assert_eq!(
+            mac.info_plist.as_deref().and_then(|p| p.to_str()),
+            Some("Info.macos.plist")
+        );
+        assert_eq!(mac.entitlements.as_deref(), Some("Entitlements.plist"));
+        assert!(mac.hardened_runtime);
+
+        let info_plist = include_str!("../Info.macos.plist");
+        for key in [
+            "NSMicrophoneUsageDescription",
+            "NSAudioCaptureUsageDescription",
+            "NSScreenCaptureUsageDescription",
+        ] {
+            assert!(info_plist.contains(key), "Info.macos.plist missing {key}");
+        }
+
+        let entitlements = include_str!("../Entitlements.plist");
+        for key in [
+            "com.apple.security.device.audio-input",
+            "com.apple.security.network.client",
+            "com.apple.security.network.server",
+            "com.apple.security.files.user-selected.read-write",
+        ] {
+            assert!(entitlements.contains(key), "Entitlements.plist missing {key}");
+        }
+
+        assert!(include_bytes!("../icons/icon.icns").starts_with(b"icns"));
+        let png_sig: &[u8] = b"\x89PNG\r\n\x1a\n";
+        assert!(include_bytes!("../icons/32x32.png").starts_with(png_sig));
+        assert!(include_bytes!("../icons/128x128.png").starts_with(png_sig));
+        assert!(include_bytes!("../icons/128x128@2x.png").starts_with(png_sig));
+    }
 }

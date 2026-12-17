@@ -1,7 +1,7 @@
 pub(crate) mod containers;
 #[cfg(test)]
 mod tests;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod wasapi;
 
 use crate::{
@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -34,7 +34,7 @@ const MAX_CHUNK: usize = 32 * 1024 * 1024;
 struct Active {
     screens: HashMap<String, Arc<std::sync::Mutex<RecordingHandle>>>,
     imports: HashSet<String>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     native: Option<wasapi::Native>,
     recovery: Vec<RecoveryEntry>,
 }
@@ -58,7 +58,7 @@ pub async fn retire_webview_captures(app: tauri::AppHandle) {
     let db = app.state::<Database>().inner().clone();
     match worker(move || recover(&db, &skip)).await {
         Ok(entries) => active.recovery.extend(entries),
-        Err(_) => eprintln!("meetlite_capture_recovery_failed"),
+        Err(_) => eprintln!("loopin_capture_recovery_failed"),
     }
 }
 
@@ -73,12 +73,12 @@ impl Active {
     }
 
     fn native_id(&self) -> Option<&str> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         return self
             .native
             .as_ref()
             .map(|native| native.start.session.session_id.as_str());
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         None
     }
 }
@@ -197,16 +197,33 @@ fn reserve(db: &Database, journal: &Journal) -> Result<(File, PathBuf)> {
     id(&journal.session)?;
     id(&journal.meeting)?;
     db.run_blocking(|db, root| {
-        let (media_path, syncing) = db.query_row("SELECT media_path, sync_status='syncing' FROM meetings WHERE id=?1",
-            [&journal.meeting], |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)))
-            .optional()?.ok_or(ErrorKey::NotFound)?;
-        if syncing { return Err(ErrorKey::Busy.into()); }
+        let syncing = db
+            .query_row(
+                "SELECT sync_status='syncing' FROM meetings WHERE id=?1",
+                [&journal.meeting],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .ok_or(ErrorKey::NotFound)?;
+        if syncing {
+            return Err(ErrorKey::Busy.into());
+        }
         let occupied: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM media_staging WHERE session_id=?1 OR meeting_id=?2
-             UNION ALL SELECT 1 FROM meetings WHERE media_path GLOB (?1 || '.*') OR
-               media_path GLOB ('recordings/' || ?1 || '.*'))",
-            params![journal.session, journal.meeting], |row| row.get(0))?;
-        if media_path.is_some() || occupied { return Err(ErrorKey::Conflict.into()); }
+            "SELECT EXISTS(
+                SELECT 1 FROM media_staging WHERE session_id=?1 OR meeting_id=?2
+                UNION ALL
+                SELECT 1 FROM meeting_recordings
+                    WHERE id=?1 OR media_path GLOB (?1 || '.*') OR media_path GLOB ('recordings/' || ?1 || '.*')
+                UNION ALL
+                SELECT 1 FROM meetings
+                    WHERE media_path GLOB (?1 || '.*') OR media_path GLOB ('recordings/' || ?1 || '.*')
+            )",
+            params![journal.session, journal.meeting],
+            |row| row.get(0),
+        )?;
+        if occupied {
+            return Err(ErrorKey::Conflict.into());
+        }
         let root = disk(media::checked_root(root))?;
         let path = root.join(journal.part());
         let file = disk(OpenOptions::new().read(true).write(true).create_new(true).open(&path))?;
@@ -250,6 +267,14 @@ fn discard(db: &Database, journal: &Journal) -> Result<()> {
         remove_part(root, &journal.part())?;
         remove_part(root, &journal.candidate())?;
         db.execute(
+            "UPDATE transcript_segments SET recording_id=NULL WHERE meeting_id=?1 AND recording_id=?2",
+            params![journal.meeting, journal.session],
+        )?;
+        db.execute(
+            "UPDATE bookmarks SET recording_id=NULL WHERE meeting_id=?1 AND recording_id=?2",
+            params![journal.meeting, journal.session],
+        )?;
+        db.execute(
             "DELETE FROM media_staging WHERE session_id=?1",
             [&journal.session],
         )?;
@@ -257,15 +282,23 @@ fn discard(db: &Database, journal: &Journal) -> Result<()> {
     })
 }
 
-fn saved(db: &mut Connection, root: &Path, meeting_id: String) -> Result<SavedRecording> {
+fn saved_clip(
+    db: &mut Connection,
+    root: &Path,
+    meeting_id: String,
+    session_id: String,
+) -> Result<SavedRecording> {
     let meeting = Database::get_meeting(db, root, MeetingRef { meeting_id })?;
-    let media = meeting
-        .media
-        .filter(|media| media.playback_path.is_some())
+    let recording = meeting
+        .recordings
+        .into_iter()
+        .find(|clip| clip.id == session_id && clip.media.playback_path.is_some())
         .ok_or(ErrorKey::NotFound)?;
+    let media = recording.media.clone();
     Ok(SavedRecording {
         meeting: meeting.card,
         media,
+        recording,
     })
 }
 
@@ -273,14 +306,13 @@ fn replay(db: &Database, session: &str, kind: RecordingMode) -> Result<SavedReco
     db.run_blocking(|db, root| {
         let meeting = db
             .query_row(
-                "SELECT id FROM meetings WHERE recording_mode=?2
-             AND (media_path GLOB (?1 || '.*') OR media_path GLOB ('recordings/' || ?1 || '.*'))",
+                "SELECT meeting_id FROM meeting_recordings WHERE id=?1 AND recording_mode=?2",
                 params![session, enum_text(kind)],
-                |row| row.get(0),
+                |row| row.get::<_, String>(0),
             )
             .optional()?
             .ok_or(ErrorKey::NotFound)?;
-        saved(db, root, meeting)
+        saved_clip(db, root, meeting, session.to_owned())
     })
 }
 
@@ -353,27 +385,50 @@ fn seal(db: &Database, journal: &Journal) -> Result<SavedRecording> {
     }
     let result = db.run_blocking(|db, root| {
         let tx = db.transaction()?;
-        if tx.execute(
-            "UPDATE meetings SET media_path=?2,media_mime=?3,recording_mode=?4,duration_ms=?5
-             WHERE id=?1 AND media_path IS NULL",
-            params![
-                journal.meeting,
-                final_name,
-                enum_text(journal.mime),
-                enum_text(journal.kind),
-                duration as i64
-            ],
-        )? != 1
-        {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meetings WHERE id=?1)",
+            [&journal.meeting],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(ErrorKey::NotFound.into());
+        }
+        let duplicate: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meeting_recordings WHERE id=?1)",
+            [&journal.session],
+            |row| row.get(0),
+        )?;
+        if duplicate {
             return Err(ErrorKey::Conflict.into());
         }
+        let next_order: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM meeting_recordings WHERE meeting_id=?1",
+            [&journal.meeting],
+            |row| row.get(0),
+        )?;
+        let created_at = chrono::Utc::now().timestamp_millis().max(0);
+        tx.execute(
+            "INSERT INTO meeting_recordings (id, meeting_id, sort_order, recording_mode, media_path, media_mime, duration_ms, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                journal.session,
+                journal.meeting,
+                next_order,
+                enum_text(journal.kind),
+                final_name,
+                enum_text(journal.mime),
+                duration as i64,
+                created_at
+            ],
+        )?;
+        crate::db::sync_meeting_media_summary(&tx, &journal.meeting)?;
         touch(&tx, &journal.meeting)?;
         tx.execute(
             "DELETE FROM media_staging WHERE session_id=?1",
             [&journal.session],
         )?;
         tx.commit()?;
-        saved(db, root, journal.meeting.clone())
+        saved_clip(db, root, journal.meeting.clone(), journal.session.clone())
     })?;
     let _ = remove_part(&root, &journal.part());
     Ok(result)
@@ -515,7 +570,7 @@ pub async fn start_recording_session(
     Ok(session)
 }
 
-fn header<'a>(request: &'a Request<'_>, name: &str) -> Result<&'a str> {
+pub(crate) fn header<'a>(request: &'a Request<'_>, name: &str) -> Result<&'a str> {
     let mut values = request.headers().get_all(name).iter();
     let value = values
         .next()
@@ -527,7 +582,7 @@ fn header<'a>(request: &'a Request<'_>, name: &str) -> Result<&'a str> {
     Ok(value)
 }
 
-fn number(request: &Request<'_>, name: &str) -> Result<u64> {
+pub(crate) fn number(request: &Request<'_>, name: &str) -> Result<u64> {
     let value = header(request, name)?;
     if !value.bytes().all(|b| b.is_ascii_digit()) || value.len() > 1 && value.starts_with('0') {
         return Err(ErrorKey::InvalidInput.into());
@@ -543,14 +598,14 @@ pub async fn append_recording_chunk(
     request: Request<'_>,
 ) -> Result<ChunkAck> {
     check_window(&window)?;
-    let session = header(&request, "x-meetlite-session-id")?.to_owned();
+    let session = header(&request, "x-loopin-session-id")?.to_owned();
     id(&session)?;
-    let sequence = number(&request, "x-meetlite-sequence")?;
+    let sequence = number(&request, "x-loopin-sequence")?;
     if sequence >= u32::MAX.into() {
         return Err(IpcError::limit(u64::from(u32::MAX - 1)));
     }
     let sequence = sequence as u32;
-    let active_ms = number(&request, "x-meetlite-active-ms")?;
+    let active_ms = number(&request, "x-loopin-active-ms")?;
     ms(active_ms)?;
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err(ErrorKey::InvalidInput.into());
@@ -792,7 +847,7 @@ pub async fn start_wasapi_recording(
     if !input.loopback && !input.mic {
         return Err(ErrorKey::InvalidInput.into());
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let mut active = state.0.lock().await;
         if let Some(native) = active
@@ -813,7 +868,7 @@ pub async fn start_wasapi_recording(
         active.native = Some(native);
         Ok(started)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (state, s);
         Err(ErrorKey::CaptureUnavailable.into())
@@ -828,7 +883,7 @@ async fn native_pause(
 ) -> Result<RecordingSession> {
     check_window(&window)?;
     id(&input.session_id)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let active = state.0.lock().await;
         let native = active
@@ -838,7 +893,7 @@ async fn native_pause(
             .ok_or(ErrorKey::NotFound)?;
         Ok(native.pause(pause).await?.session)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (state, pause);
         Err(ErrorKey::CaptureUnavailable.into())
@@ -885,7 +940,7 @@ pub async fn set_wasapi_gains(
     {
         return Err(ErrorKey::InvalidInput.into());
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let active = state.0.lock().await;
         let native = active
@@ -895,7 +950,7 @@ pub async fn set_wasapi_gains(
             .ok_or(ErrorKey::NotFound)?;
         native.gain(input.mic, input.system)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = state;
         Err(ErrorKey::CaptureUnavailable.into())
@@ -912,9 +967,9 @@ pub async fn stop_wasapi_recording(
     check_window(&window)?;
     id(&input.session_id)?;
     let active = state.0.lock().await;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let mut active = active;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if active.native_id() == Some(input.session_id.as_str()) {
         active.native.take().ok_or(ErrorKey::NotFound)?.stop().await;
     }
@@ -935,6 +990,105 @@ pub async fn stop_wasapi_recording(
         seal(&db, &journal)
     })
     .await
+}
+
+pub(crate) fn read_wasapi_live_wav(
+    db: &Database,
+    meeting_id: &str,
+    session_id: &str,
+    from_ms: u64,
+    min_ms: u64,
+    max_ms: u64,
+) -> Result<Option<(Vec<u8>, u64, u64)>> {
+    id(meeting_id)?;
+    id(session_id)?;
+    let raw = db.run_blocking(|conn, root| {
+        let journal = match Journal::read(conn, session_id) {
+            Ok(journal) => journal,
+            Err(err) if err.is_not_found() => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if journal.meeting != meeting_id
+            || journal.kind != RecordingMode::Wasapi
+            || journal.publishing
+        {
+            return Ok(None);
+        }
+        let committed_bytes = journal.bytes.saturating_sub(44) & !1;
+        let committed_frames = committed_bytes / 2;
+        let start_frame = (from_ms.saturating_mul(48_000)) / 1000;
+        let min_frames = (min_ms.max(1).saturating_mul(48_000)) / 1000;
+        let max_frames = (max_ms.clamp(1_000, 15_000).saturating_mul(48_000)) / 1000;
+        if committed_frames <= start_frame || committed_frames - start_frame < min_frames {
+            return Ok(None);
+        }
+        let end_frame = committed_frames.min(start_frame.saturating_add(max_frames));
+        let actual_end_ms = (end_frame.saturating_mul(1000)) / 48_000;
+        let byte_offset = 44 + start_frame * 2;
+        let byte_len = ((end_frame - start_frame) * 2) as usize;
+        let path = disk(media::checked_root(root))?.join(journal.part());
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(ErrorKey::DiskIo.into()),
+        };
+        disk(file.seek(SeekFrom::Start(byte_offset)))?;
+        let mut buf = vec![0u8; byte_len];
+        match file.read_exact(&mut buf) {
+            Ok(()) => Ok(Some((buf, actual_end_ms))),
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+            Err(_) => Err(ErrorKey::DiskIo.into()),
+        }
+    })?;
+
+    let Some((raw_bytes, actual_end_ms)) = raw else {
+        return Ok(None);
+    };
+
+    let sample_count = raw_bytes.len() / 2;
+    if sample_count == 0 {
+        return Ok(Some((Vec::new(), from_ms, actual_end_ms)));
+    }
+
+    let mut sum_sq = 0.0_f64;
+    let mut downsampled = Vec::with_capacity(sample_count / 3);
+    let mut acc = 0_i32;
+    let mut acc_count = 0_usize;
+    for pair in raw_bytes.chunks_exact(2) {
+        let sample = i16::from_le_bytes([pair[0], pair[1]]);
+        let norm = f64::from(sample) / 32_768.0;
+        sum_sq += norm * norm;
+        acc += i32::from(sample);
+        acc_count += 1;
+        if acc_count == 3 {
+            downsampled.push((acc / 3) as i16);
+            acc = 0;
+            acc_count = 0;
+        }
+    }
+    let rms = (sum_sq / sample_count as f64).sqrt();
+    if rms < 0.002 || downsampled.is_empty() {
+        return Ok(Some((Vec::new(), from_ms, actual_end_ms)));
+    }
+
+    let mut wav = Vec::with_capacity(44 + downsampled.len() * 2);
+    {
+        let mut writer = hound::WavWriter::new(
+            std::io::Cursor::new(&mut wav),
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .map_err(|_| ErrorKey::DiskIo)?;
+        for sample in &downsampled {
+            writer.write_sample(*sample).map_err(|_| ErrorKey::DiskIo)?;
+        }
+        writer.finalize().map_err(|_| ErrorKey::DiskIo)?;
+    }
+    Ok(Some((wav, from_ms, actual_end_ms)))
 }
 
 trait OptionalNotFound<T> {

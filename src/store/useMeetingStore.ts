@@ -26,6 +26,7 @@ interface MeetingState {
   createMeeting: (input: CreateMeetingInput) => Promise<void>;
   deleteMeeting: (id: Id) => Promise<void>;
   applyChange: (change: MeetingChange, meeting: Meeting) => void;
+  applyMeeting: (meeting: Meeting) => void;
   applyRecording: (saved: SavedRecording) => void;
   applySegments: (id: Id, segments: TranscriptSegment[]) => void;
   applyBookmark: (meetingId: Id, id: Id, bookmark: Bookmark | null) => void;
@@ -124,10 +125,26 @@ export const useMeetingStore = create<MeetingState>((set, get) => {
         notesMarkdown: change.field === "notes_markdown" ? meeting.notesMarkdown : selected.notesMarkdown,
       } });
     },
-    applyRecording({ meeting, media }) {
+    applyMeeting(meeting) {
+      const selected = get().selected;
+      if (selected?.card.id === meeting.card.id) {
+        set({
+          selected: meeting,
+          items: get().items.map((item) => item.meeting.id === meeting.card.id
+            ? { ...item, meeting: meeting.card }
+            : item),
+        });
+      }
+      void get().refresh();
+    },
+    applyRecording({ meeting, media, recording }) {
       const selected = get().selected;
       if (selected?.card.id === meeting.id) {
-        set({ selected: { ...selected, media, card: {
+        const recordings = [
+          ...selected.recordings.filter((item) => item.id !== recording.id),
+          recording,
+        ].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+        set({ selected: { ...selected, media, recordings, card: {
           ...selected.card, durationMs: meeting.durationMs, recordingMode: meeting.recordingMode,
           syncStatus: meeting.syncStatus,
           updatedAt: Math.max(selected.card.updatedAt, meeting.updatedAt),
@@ -140,7 +157,12 @@ export const useMeetingStore = create<MeetingState>((set, get) => {
       if (selected?.card.id !== id) return;
       const byId = new Map(selected.transcriptSegments.map((segment) => [segment.id, segment]));
       for (const segment of segments) byId.set(segment.id, segment);
-      const transcriptSegments = [...byId.values()].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id));
+      const recordingOrder = new Map(selected.recordings.map((clip, idx) => [clip.id, clip.sortOrder ?? idx]));
+      const transcriptSegments = [...byId.values()].sort((a, b) => {
+        const orderA = a.recordingId ? (recordingOrder.get(a.recordingId) ?? 2147483647) : 2147483647;
+        const orderB = b.recordingId ? (recordingOrder.get(b.recordingId) ?? 2147483647) : 2147483647;
+        return orderA - orderB || a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id);
+      });
       set({ selected: { ...selected, transcriptSegments } });
     },
     applyBookmark(meetingId, id, bookmark) {

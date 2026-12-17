@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MeetLite",
+  "productName": "LoopIn",
   "version": "0.1.0",
-  "identifier": "com.meetlite.app",
+  "identifier": "com.loopin.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "MeetLite",
+        "title": "LoopIn",
         "width": 1280,
         "height": 800,
         "browserAcceleratorKeys": false,
@@ -23,15 +23,17 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: https://*.googleusercontent.com; style-src 'self'; media-src 'self' blob: asset: http://asset.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-      "devCsp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1420; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.googleusercontent.com; media-src 'self' blob: asset: http://asset.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: asset: http://asset.localhost https://*.googleusercontent.com; style-src 'self'; media-src 'self' blob: asset: http://asset.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "devCsp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1420; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost https://*.googleusercontent.com; media-src 'self' blob: asset: http://asset.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       "capabilities": [
-        "default"
+        "default",
+        "hud"
       ],
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$APPLOCALDATA/recordings/**"
+          "$APPLOCALDATA/recordings/**",
+          "$APPLOCALDATA/images/**"
         ]
       }
     }

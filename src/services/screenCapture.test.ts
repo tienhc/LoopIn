@@ -72,7 +72,17 @@ beforeEach(() => {
     sessionId, meetingId, activeMs: 0, state: "recording",
   }));
   vi.spyOn(tauriApi, "finalizeRecordingSession").mockResolvedValue({
-    meeting: meeting.card, media: { mime: "video/webm", playbackPath: null },
+    meeting: meeting.card,
+    media: { mime: "video/webm", playbackPath: null },
+    recording: {
+      id: "00000000-0000-4000-8000-000000000099",
+      meetingId: meeting.card.id,
+      sortOrder: 0,
+      recordingMode: "screen",
+      media: { mime: "video/webm", playbackPath: null },
+      durationMs: 1000,
+      createdAt: 1,
+    },
   });
   vi.spyOn(tauriApi, "list_meetings").mockResolvedValue({ items: [], nextCursor: null });
 });

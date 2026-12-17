@@ -1,6 +1,6 @@
 ---
 name: trilingual-ime-ui
-description: Implement or review MeetLite's Vietnamese, English, and Japanese dictionaries, language controls, React IME behavior, and print-ready PDF views.
+description: Implement or review LoopIn's Vietnamese, English, and Japanese dictionaries, language controls, React IME behavior, and print-ready PDF views.
 ---
 
 # Trilingual UI, IME, and print

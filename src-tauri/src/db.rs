@@ -29,12 +29,18 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/001_initial.sql"),
     include_str!("../migrations/002_foundation.sql"),
     include_str!("../migrations/003_drive.sql"),
+    include_str!("../migrations/004_drive_target.sql"),
+    include_str!("../migrations/005_multi_recordings.sql"),
+    include_str!("../migrations/006_gemini_google_auth.sql"),
+    include_str!("../migrations/007_gemini_provider_repair.sql"),
 ];
 
 #[derive(Clone)]
 pub struct Database {
     connection: Arc<Mutex<Connection>>,
+    data_dir: PathBuf,
     recordings: PathBuf,
+    images: PathBuf,
 }
 
 impl Database {
@@ -43,7 +49,10 @@ impl Database {
         let recordings = directory.join("recordings");
         fs::create_dir_all(&recordings).map_err(|_| ErrorKey::DiskIo)?;
         media::checked_root(&recordings).map_err(|_| ErrorKey::DiskIo)?;
-        let mut connection = Connection::open(directory.join("meetlite.db"))?;
+        let images = directory.join("images");
+        fs::create_dir_all(&images).map_err(|_| ErrorKey::DiskIo)?;
+        media::checked_root(&images).map_err(|_| ErrorKey::DiskIo)?;
+        let mut connection = Connection::open(directory.join("loopin.db"))?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let journal: String =
@@ -96,8 +105,22 @@ impl Database {
 
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            data_dir: directory,
             recordings,
+            images,
         })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn recordings_dir(&self) -> &Path {
+        &self.recordings
+    }
+
+    pub fn images_dir(&self) -> &Path {
+        &self.images
     }
 
     pub async fn run<T: Send + 'static>(
@@ -296,14 +319,67 @@ impl Database {
             return Err(ErrorKey::Busy.into());
         }
         tx.execute(
-            "INSERT OR IGNORE INTO media_cleanup SELECT media_path FROM meetings
-             WHERE id = ?1 AND media_path IS NOT NULL",
+            "INSERT OR IGNORE INTO media_cleanup
+             SELECT media_path FROM meetings WHERE id = ?1 AND media_path IS NOT NULL
+             UNION
+             SELECT media_path FROM meeting_recordings WHERE meeting_id = ?1",
             [&input.meeting_id],
         )?;
         tx.execute("DELETE FROM meetings WHERE id = ?1", [&input.meeting_id])?;
         tx.commit()?;
         media::retry_cleanup(db, recordings)?;
         Ok(())
+    }
+
+    pub fn delete_recording(
+        db: &mut Connection,
+        recordings: &Path,
+        input: ChildRef,
+    ) -> Result<Meeting> {
+        id(&input.meeting_id)?;
+        id(&input.id)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        require_parent(&tx, &input.meeting_id)?;
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media_staging WHERE meeting_id = ?1
+             UNION ALL SELECT 1 FROM meetings WHERE id = ?1 AND sync_status = 'syncing')",
+            [&input.meeting_id],
+            |row| row.get(0),
+        )?;
+        if busy {
+            return Err(ErrorKey::Busy.into());
+        }
+        let media_path: String = tx
+            .query_row(
+                "SELECT media_path FROM meeting_recordings WHERE id = ?1 AND meeting_id = ?2",
+                params![input.id, input.meeting_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(ErrorKey::NotFound)?;
+        tx.execute("INSERT OR IGNORE INTO media_cleanup VALUES (?1)", [&media_path])?;
+        tx.execute(
+            "DELETE FROM transcript_segments WHERE meeting_id = ?1 AND recording_id = ?2 AND source = 'whisper'",
+            params![input.meeting_id, input.id],
+        )?;
+        tx.execute(
+            "UPDATE transcript_segments SET recording_id = NULL WHERE meeting_id = ?1 AND recording_id = ?2",
+            params![input.meeting_id, input.id],
+        )?;
+        tx.execute(
+            "UPDATE bookmarks SET recording_id = NULL WHERE meeting_id = ?1 AND recording_id = ?2",
+            params![input.meeting_id, input.id],
+        )?;
+        tx.execute(
+            "DELETE FROM meeting_recordings WHERE id = ?1 AND meeting_id = ?2",
+            params![input.id, input.meeting_id],
+        )?;
+        sync_meeting_media_summary(&tx, &input.meeting_id)?;
+        touch(&tx, &input.meeting_id)?;
+        let meeting = snapshot(&tx, recordings, &input.meeting_id)?;
+        tx.commit()?;
+        media::retry_cleanup(db, recordings)?;
+        Ok(meeting)
     }
 
     pub fn save_transcript_segments(
@@ -321,6 +397,9 @@ impl Database {
         let mut saved = Vec::with_capacity(input.segments.len());
         for segment in input.segments {
             id(&segment.id)?;
+            if let Some(recording_id) = segment.recording_id.as_deref() {
+                id(recording_id)?;
+            }
             ms(segment.end_ms)?;
             if segment.start_ms > segment.end_ms {
                 return Err(ErrorKey::InvalidInput.into());
@@ -332,6 +411,7 @@ impl Database {
             let segment = TranscriptSegment {
                 id: segment.id,
                 meeting_id: input.meeting_id.clone(),
+                recording_id: segment.recording_id,
                 start_ms: segment.start_ms,
                 end_ms: segment.end_ms,
                 text: segment.text,
@@ -340,7 +420,7 @@ impl Database {
             };
             let existing = tx
                 .query_row(
-                    "SELECT id, meeting_id, start_ms, end_ms, text, source, language
+                    "SELECT id, meeting_id, recording_id, start_ms, end_ms, text, source, language
                  FROM transcript_segments WHERE id = ?1",
                     [&segment.id],
                     transcript,
@@ -351,10 +431,17 @@ impl Database {
                 Some(_) => (),
                 None => {
                     tx.execute(
-                        "INSERT INTO transcript_segments (id, meeting_id, start_ms, end_ms, text, source, language)
-                         VALUES (?1, ?2, ?3, ?4, ?5, 'live', ?6)",
-                        params![segment.id, segment.meeting_id, segment.start_ms as i64, segment.end_ms as i64,
-                                segment.text, enum_text(segment.language)],
+                        "INSERT INTO transcript_segments (id, meeting_id, recording_id, start_ms, end_ms, text, source, language)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'live', ?7)",
+                        params![
+                            segment.id,
+                            segment.meeting_id,
+                            segment.recording_id,
+                            segment.start_ms as i64,
+                            segment.end_ms as i64,
+                            segment.text,
+                            enum_text(segment.language)
+                        ],
                     )?;
                     changed = true;
                 }
@@ -373,22 +460,37 @@ impl Database {
         _: &Path,
         input: BookmarkInput,
     ) -> Result<Bookmark> {
+        if let Some(recording_id) = input.recording_id.as_deref() {
+            id(recording_id)?;
+        }
         ms(input.timestamp_ms)?;
         optional_text(input.label.as_deref(), 256)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_child_scope(&tx, "bookmarks", &input.meeting_id, &input.id)?;
         let changed = tx.execute(
-            "INSERT INTO bookmarks (id, meeting_id, timestamp_ms, label, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET timestamp_ms = excluded.timestamp_ms, label = excluded.label
-             WHERE timestamp_ms IS NOT excluded.timestamp_ms OR label IS NOT excluded.label",
-            params![input.id, input.meeting_id, input.timestamp_ms as i64, input.label, now()],
+            "INSERT INTO bookmarks (id, meeting_id, recording_id, timestamp_ms, label, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                 recording_id = excluded.recording_id,
+                 timestamp_ms = excluded.timestamp_ms,
+                 label = excluded.label
+             WHERE recording_id IS NOT excluded.recording_id
+                OR timestamp_ms IS NOT excluded.timestamp_ms
+                OR label IS NOT excluded.label",
+            params![
+                input.id,
+                input.meeting_id,
+                input.recording_id,
+                input.timestamp_ms as i64,
+                input.label,
+                now()
+            ],
         )?;
         if changed != 0 {
             touch(&tx, &input.meeting_id)?;
         }
         let saved = tx.query_row(
-            "SELECT id, meeting_id, timestamp_ms, label, created_at FROM bookmarks WHERE id = ?1",
+            "SELECT id, meeting_id, recording_id, timestamp_ms, label, created_at FROM bookmarks WHERE id = ?1",
             [&input.id],
             bookmark,
         )?;
@@ -508,6 +610,55 @@ pub(crate) fn touch(db: &Connection, key: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn sync_meeting_media_summary(db: &Connection, meeting_id: &str) -> Result<()> {
+    let mut statement = db.prepare(
+        "SELECT recording_mode, media_path, media_mime, duration_ms, drive_media_file_id
+         FROM meeting_recordings
+         WHERE meeting_id = ?1
+         ORDER BY sort_order ASC, created_at ASC, id ASC",
+    )?;
+    let rows = statement
+        .query_map([meeting_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if let Some((latest_mode, latest_path, latest_mime, _, latest_drive_id)) = rows.last() {
+        let mut total_duration: Ms = 0;
+        for (_, _, _, duration, _) in &rows {
+            let value = Ms::try_from(*duration).map_err(|_| ErrorKey::Database)?;
+            total_duration = total_duration.checked_add(value).ok_or(ErrorKey::InvalidInput)?;
+            ms(total_duration)?;
+        }
+        db.execute(
+            "UPDATE meetings
+             SET recording_mode = ?2, media_path = ?3, media_mime = ?4, duration_ms = ?5, drive_media_file_id = ?6
+             WHERE id = ?1",
+            params![
+                meeting_id,
+                latest_mode,
+                latest_path,
+                latest_mime,
+                total_duration as i64,
+                latest_drive_id,
+            ],
+        )?;
+    } else {
+        db.execute(
+            "UPDATE meetings
+             SET recording_mode = 'none', media_path = NULL, media_mime = NULL, duration_ms = 0, drive_media_file_id = NULL
+             WHERE id = ?1",
+            [meeting_id],
+        )?;
+    }
+    Ok(())
+}
+
 fn parse_json<T: DeserializeOwned>(index: usize, value: &str) -> rusqlite::Result<T> {
     serde_json::from_str(value).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -557,26 +708,36 @@ fn card(row: &Row<'_>) -> rusqlite::Result<MeetingCard> {
 }
 
 fn transcript(row: &Row<'_>) -> rusqlite::Result<TranscriptSegment> {
+    let recording_id = row
+        .get::<_, Option<String>>(2)?
+        .map(|value| checked(value, |value| id(value)))
+        .transpose()?;
     Ok(TranscriptSegment {
         id: checked(row.get::<_, String>(0)?, |value| id(value))?,
         meeting_id: row.get(1)?,
-        start_ms: decode_ms(row.get(2)?)?,
-        end_ms: decode_ms(row.get(3)?)?,
-        text: checked(row.get::<_, String>(4)?, |value| text_len(value, 1, 16384))?,
-        source: enum_col(row, 5)?,
-        language: enum_col(row, 6)?,
+        recording_id,
+        start_ms: decode_ms(row.get(3)?)?,
+        end_ms: decode_ms(row.get(4)?)?,
+        text: checked(row.get::<_, String>(5)?, |value| text_len(value, 1, 16384))?,
+        source: enum_col(row, 6)?,
+        language: enum_col(row, 7)?,
     })
 }
 
 fn bookmark(row: &Row<'_>) -> rusqlite::Result<Bookmark> {
+    let recording_id = row
+        .get::<_, Option<String>>(2)?
+        .map(|value| checked(value, |value| id(value)))
+        .transpose()?;
     Ok(Bookmark {
         id: checked(row.get::<_, String>(0)?, |value| id(value))?,
         meeting_id: row.get(1)?,
-        timestamp_ms: decode_ms(row.get(2)?)?,
-        label: checked(row.get::<_, Option<String>>(3)?, |label| {
+        recording_id,
+        timestamp_ms: decode_ms(row.get(3)?)?,
+        label: checked(row.get::<_, Option<String>>(4)?, |label| {
             optional_text(label.as_deref(), 256)
         })?,
-        created_at: decode_ms(row.get(4)?)?,
+        created_at: decode_ms(row.get(5)?)?,
     })
 }
 
@@ -609,7 +770,7 @@ fn children<T>(
     Ok(rows)
 }
 
-pub(crate) fn snapshot(db: &Connection, recordings: &Path, key: &str) -> Result<Meeting> {
+pub(crate) fn snapshot(db: &Connection, recordings_root: &Path, key: &str) -> Result<Meeting> {
     let (card, path, mime, notes_markdown, ai_summary, last_synced_at) = db
         .query_row(
             &format!(
@@ -639,26 +800,67 @@ pub(crate) fn snapshot(db: &Connection, recordings: &Path, key: &str) -> Result<
         .optional()?
         .ok_or(ErrorKey::NotFound)?;
 
-    let media = path.zip(mime).map(|(path, mime)| Media {
-        playback_path: media::playback_path(recordings, &path, mime),
-        mime,
-    });
+    let recordings = {
+        let mut statement = db.prepare(
+            "SELECT id, meeting_id, sort_order, recording_mode, media_path, media_mime, duration_ms, created_at
+             FROM meeting_recordings
+             WHERE meeting_id = ?1
+             ORDER BY sort_order ASC, created_at ASC, id ASC",
+        )?;
+        let rows = statement
+            .query_map([key], |row| {
+                let clip_id = checked(row.get::<_, String>(0)?, |value| id(value))?;
+                let meeting_id = row.get::<_, String>(1)?;
+                let sort_order: u32 = row.get(2)?;
+                let recording_mode: RecordingMode = enum_col(row, 3)?;
+                let clip_path: String = row.get(4)?;
+                let clip_mime: MediaMime = enum_col(row, 5)?;
+                let duration_ms = decode_ms(row.get(6)?)?;
+                let created_at = decode_ms(row.get(7)?)?;
+                Ok(RecordingClip {
+                    id: clip_id,
+                    meeting_id,
+                    sort_order,
+                    recording_mode,
+                    media: Media {
+                        playback_path: media::playback_path(recordings_root, &clip_path, clip_mime),
+                        mime: clip_mime,
+                    },
+                    duration_ms,
+                    created_at,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+
+    let media = path
+        .zip(mime)
+        .map(|(path, mime)| Media {
+            playback_path: media::playback_path(recordings_root, &path, mime),
+            mime,
+        })
+        .or_else(|| recordings.last().map(|clip| clip.media.clone()));
     Ok(Meeting {
         card,
         media,
+        recordings,
         notes_markdown,
         ai_summary,
         last_synced_at,
         transcript_segments: children(
             db,
-            "SELECT id, meeting_id, start_ms, end_ms, text, source, language
-            FROM transcript_segments WHERE meeting_id = ?1 ORDER BY start_ms, end_ms, id",
+            "SELECT ts.id, ts.meeting_id, ts.recording_id, ts.start_ms, ts.end_ms, ts.text, ts.source, ts.language
+            FROM transcript_segments AS ts
+            LEFT JOIN meeting_recordings AS mr ON mr.id = ts.recording_id AND mr.meeting_id = ts.meeting_id
+            WHERE ts.meeting_id = ?1
+            ORDER BY COALESCE(mr.sort_order, 2147483647) ASC, ts.start_ms ASC, ts.end_ms ASC, ts.id ASC",
             key,
             transcript,
         )?,
         bookmarks: children(
             db,
-            "SELECT id, meeting_id, timestamp_ms, label, created_at
+            "SELECT id, meeting_id, recording_id, timestamp_ms, label, created_at
             FROM bookmarks WHERE meeting_id = ?1 ORDER BY timestamp_ms, id",
             key,
             bookmark,

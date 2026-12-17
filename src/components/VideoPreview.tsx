@@ -22,14 +22,14 @@ export function VideoPreview() {
   const [open, setOpen] = useState(false);
   if (!source || (status !== "recording" && status !== "paused")) return null;
 
-  return <section className="meeting-panel live-preview no-print" aria-label={t.recorder.preview}>
+  return <section className="live-preview no-print" aria-label={t.recorder.preview}>
     {source.ended ? <div className="preview-header" role="status">
       <span>{t.audioWarnings.sourceEnded}</span>
-      <button type="button" className="secondary-button" disabled={switching}
+      <button type="button" className="secondary-button compact-button" disabled={switching}
         onClick={() => void recorderService.switchAppWindow()}>{t.audioWarnings.reselectWindow}</button>
     </div> : <>
       <button type="button" aria-expanded={open} className="preview-header" onClick={() => setOpen(!open)}>
-        <Monitor size={15} aria-hidden="true" />{t.recorder.preview}<ChevronDown size={16} aria-hidden="true" />
+        <Monitor size={14} aria-hidden="true" />{t.recorder.preview}<ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && source.stream && <PreviewVideo stream={source.stream} label={t.recorder.preview} />}
     </>}

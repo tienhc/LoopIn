@@ -1,6 +1,6 @@
-# MeetLite project governance
+# LoopIn project governance
 
-Read [docs/PRD.md](docs/PRD.md) before changing the project. MeetLite is an offline-first Windows desktop meeting assistant for screen and WASAPI audio recording, timestamped Markdown notes, transcription, multilingual AI summaries, and optional sync to the user's Google Drive.
+Read [docs/PRD.md](docs/PRD.md) before changing the project. LoopIn is an offline-first Windows desktop meeting assistant for screen and WASAPI audio recording, timestamped Markdown notes, transcription, multilingual AI summaries, and optional sync to the user's Google Drive.
 
 ## Immutable tech stack
 

@@ -180,3 +180,142 @@ fn startup_repairs_zero_length_wav_header_over_the_durable_pcm_prefix() {
     assert!(!part.exists());
     assert!(recover(&reopened, &[]).unwrap().is_empty());
 }
+
+#[test]
+fn multiple_recordings_seal_replay_and_delete_independently_on_one_meeting() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(directory.path().to_path_buf()).unwrap();
+    let (s1, file1, _) = start(&db);
+    append_chunks(&db, &s1.session, file1);
+    let journal1 = db
+        .run_blocking(|conn, _| Journal::read(conn, &s1.session))
+        .unwrap();
+    let saved1 = finalize_screen(&db, &journal1, 4).unwrap();
+    assert_eq!(saved1.recording.id, s1.session);
+
+    let s2_id = "00000000-0000-4000-8000-000000000003".to_owned();
+    let s2 = Journal::new(
+        s2_id.clone(),
+        s1.meeting.clone(),
+        RecordingMode::Wasapi,
+        MediaMime::AudioWav,
+    );
+    let (mut file2, _) = reserve(&db, &s2).unwrap();
+    file2
+        .write_all(b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\0\0\0\0")
+        .unwrap();
+    for sample in vec![321i16; 480] {
+        file2.write_all(&sample.to_le_bytes()).unwrap();
+    }
+    file2.sync_all().unwrap();
+    drop(file2);
+    db.run_blocking(|conn, _| checkpoint(conn, &s2_id, 44 + 960, 10))
+        .unwrap();
+    let journal2 = db.run_blocking(|conn, _| Journal::read(conn, &s2_id)).unwrap();
+    let saved2 = seal(&db, &journal2).unwrap();
+
+    assert_eq!(saved2.meeting.duration_ms, 133 + 10);
+    assert_eq!(saved2.recording.id, s2_id);
+    assert_eq!(replay(&db, &s1.session, RecordingMode::Screen).unwrap().recording.id, s1.session);
+    assert_eq!(replay(&db, &s2_id, RecordingMode::Wasapi).unwrap().recording.id, s2_id);
+
+    let snapshot = db
+        .run_blocking(|conn, root| {
+            Database::get_meeting(conn, root, MeetingRef { meeting_id: s1.meeting.clone() })
+        })
+        .unwrap();
+    assert_eq!(snapshot.recordings.len(), 2);
+    assert_eq!(snapshot.recordings[0].id, s1.session);
+    assert_eq!(snapshot.recordings[1].id, s2_id);
+
+    let path1 = PathBuf::from(saved1.media.playback_path.unwrap());
+    let path2 = PathBuf::from(saved2.media.playback_path.unwrap());
+    assert!(path1.exists() && path2.exists());
+
+    let after_delete = db
+        .run_blocking(|conn, root| {
+            Database::delete_recording(
+                conn,
+                root,
+                ChildRef {
+                    meeting_id: s1.meeting.clone(),
+                    id: s1.session.clone(),
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(after_delete.recordings.len(), 1);
+    assert_eq!(after_delete.recordings[0].id, s2_id);
+    assert_eq!(after_delete.card.duration_ms, 10);
+    assert!(!path1.exists());
+    assert!(path2.exists());
+}
+
+#[test]
+fn reads_and_downsamples_wasapi_live_slices_and_skips_silence() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(directory.path().to_path_buf()).unwrap();
+    let (session, mut file, _) =
+        start_recording(&db, RecordingMode::Wasapi, MediaMime::AudioWav);
+
+    file.write_all(
+        b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\0\0\0\0",
+    )
+    .unwrap();
+    // 5s silence followed by 5s active tone at 48kHz mono 16-bit.
+    let silence = vec![0u8; 48_000 * 5 * 2];
+    file.write_all(&silence).unwrap();
+    db.run_blocking(|conn, _| {
+        checkpoint(conn, &session.session, 44 + silence.len() as u64, 5_000)
+    })
+    .unwrap();
+
+    // Less than min_ms=6000 -> None
+    assert!(
+        read_wasapi_live_wav(&db, &session.meeting, &session.session, 0, 6_000, 15_000)
+            .unwrap()
+            .is_none()
+    );
+
+    // >= min_ms=4500 of silence -> Some((empty, 0, 5000))
+    let (silent_wav, s_start, s_end) =
+        read_wasapi_live_wav(&db, &session.meeting, &session.session, 0, 4_500, 15_000)
+            .unwrap()
+            .unwrap();
+    assert!(silent_wav.is_empty());
+    assert_eq!(s_start, 0);
+    assert_eq!(s_end, 5_000);
+
+    // Append 5s non-zero samples and commit checkpoint.
+    let tone: Vec<u8> = (0..(48_000 * 5))
+        .flat_map(|i| (((i % 100) as i16 - 50) * 200).to_le_bytes())
+        .collect();
+    file.write_all(&tone).unwrap();
+    file.sync_all().unwrap();
+    db.run_blocking(|conn, _| {
+        checkpoint(
+            conn,
+            &session.session,
+            44 + (silence.len() + tone.len()) as u64,
+            10_000,
+        )
+    })
+    .unwrap();
+
+    let (wav_bytes, a_start, a_end) = read_wasapi_live_wav(
+        &db,
+        &session.meeting,
+        &session.session,
+        s_end,
+        4_500,
+        15_000,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(a_start, 5_000);
+    assert_eq!(a_end, 10_000);
+    let reader = hound::WavReader::new(std::io::Cursor::new(&wav_bytes)).unwrap();
+    assert_eq!(reader.spec().channels, 1);
+    assert_eq!(reader.spec().sample_rate, 16_000);
+    assert_eq!(reader.duration(), 80_000);
+}

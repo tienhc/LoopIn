@@ -46,11 +46,11 @@ export class SpeechService {
 
     const restart = () => {
       if (this.generation !== generation) return;
-      if (failures >= 6) {
+      if (failures >= 3) {
         options.onUnavailable();
         return;
       }
-      this.retryTimer = setTimeout(open, Math.min(12_000, 350 * 2 ** failures));
+      this.retryTimer = setTimeout(open, Math.min(4_000, 350 * 2 ** failures));
     };
 
     const open = () => {
@@ -76,12 +76,16 @@ export class SpeechService {
               const startMs = pending.get(i) ?? now;
               pending.delete(i);
               if (text) options.onSegment({
-                id: crypto.randomUUID(), startMs, endMs: now,
+                id: crypto.randomUUID(), startMs, endMs: Math.max(startMs, now),
                 text: Array.from(text).slice(0, 16384).join(""),
                 language: options.language.slice(0, 2) as UiLanguage,
               });
-            } else if (!result.isFinal && !pending.has(i)) {
-              pending.set(i, now);
+            } else if (!result.isFinal) {
+              if (text && !pending.has(i)) {
+                pending.set(i, now);
+              } else if (!text) {
+                pending.delete(i);
+              }
             }
           }
           const interim = Array.from(results).filter((result) => !result.isFinal)
@@ -90,8 +94,11 @@ export class SpeechService {
         };
         recognition.onerror = ({ error }) => {
           if (this.current !== recognition) return;
+          if ((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV) {
+            console.warn("loopin_speech_error", error);
+          }
           if (["not-allowed", "service-not-allowed", "language-not-supported"].includes(error)) {
-            failures = 6;
+            failures = 3;
           } else if (error !== "aborted") {
             failures++;
           }
