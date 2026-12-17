@@ -71,7 +71,13 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npx --no-install tauri build --target "$BUILD_TARGET" --bundles app,dmg
+        run: |
+          for var in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!var:-}" ]; then
+              unset "$var"
+            fi
+          done
+          npx --no-install tauri build --target "$BUILD_TARGET" --bundles app,dmg
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4

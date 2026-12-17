@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(hud_cap["windows"], json!(["hud"]));
         assert_eq!(hud_cap["local"], json!(true));
 
-        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let mut context = crate::app_context();
         let authority = context.runtime_authority_mut();
 
         let hud_allowed = [

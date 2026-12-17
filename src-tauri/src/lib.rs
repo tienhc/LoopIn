@@ -126,6 +126,10 @@ fn setup_capture(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     })
 }
 
+pub(crate) fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 pub fn run() -> tauri::Result<()> {
     #[cfg(debug_assertions)]
     {
@@ -224,7 +228,7 @@ pub fn run() -> tauri::Result<()> {
             hud::hud_set_expanded,
             hud::hud_action,
         ])
-        .run(tauri::generate_context!())
+        .run(app_context())
 }
 
 #[cfg(test)]
