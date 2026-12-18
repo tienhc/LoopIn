@@ -31,9 +31,18 @@ jobs:
           node-version: 22
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Install Rust toolchain and macOS target(s)
+        env:
+          BUILD_TARGET: ${{ inputs.target || 'universal-apple-darwin' }}
+        run: |
+          rustc --version
+          rustup show active-toolchain
+          if [ "$BUILD_TARGET" = "universal-apple-darwin" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          else
+            rustup target add "$BUILD_TARGET"
+          fi
+          rustup target list --installed
 
       - uses: swatinem/rust-cache@v2
         with:

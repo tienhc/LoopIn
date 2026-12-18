@@ -22,6 +22,9 @@ for tool in node npm cargo rustup; do
   fi
 done
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
 ensure_target() {
   local t="$1"
   if ! rustup target list --installed | grep -qx "$t"; then
@@ -42,9 +45,6 @@ if [[ -z "${GOOGLE_CLIENT_ID:-}" || -z "${GOOGLE_CLIENT_SECRET:-}" ]]; then
 fi
 
 export MACOSX_DEPLOYMENT_TARGET="14.2"
-
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO_ROOT"
 
 npx --no-install tsc --noEmit
 npm test
