@@ -61,10 +61,7 @@ jobs:
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-        run: |
-          if [ -z "$GOOGLE_CLIENT_ID" ] || [ -z "$GOOGLE_CLIENT_SECRET" ]; then
-            echo "::warning::GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET secret is not set; Google sign-in will be disabled in the built DMG."
-          fi
+        run: node scripts/check-google-secrets.mjs
 
       - name: Build macOS bundle
         env:

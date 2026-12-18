@@ -82,22 +82,29 @@ struct TokenResponse {
     scope: Option<String>,
 }
 
+fn resolve_env_value(compiled: Option<&str>, runtime: Option<String>) -> Option<String> {
+    compiled
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            runtime
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        })
+}
+
 fn configured() -> Result<(String, String)> {
-    fn resolve(compiled: Option<&str>, name: &str) -> Option<String> {
-        compiled
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                std::env::var(name)
-                    .ok()
-                    .filter(|value| !value.trim().is_empty())
-            })
-    }
     Ok((
-        resolve(option_env!("GOOGLE_CLIENT_ID"), "GOOGLE_CLIENT_ID")
-            .ok_or(ErrorKey::GoogleSetupRequired)?,
-        resolve(option_env!("GOOGLE_CLIENT_SECRET"), "GOOGLE_CLIENT_SECRET")
-            .ok_or(ErrorKey::GoogleSetupRequired)?,
+        resolve_env_value(
+            option_env!("GOOGLE_CLIENT_ID"),
+            std::env::var("GOOGLE_CLIENT_ID").ok(),
+        )
+        .ok_or(ErrorKey::GoogleSetupRequired)?,
+        resolve_env_value(
+            option_env!("GOOGLE_CLIENT_SECRET"),
+            std::env::var("GOOGLE_CLIENT_SECRET").ok(),
+        )
+        .ok_or(ErrorKey::GoogleSetupRequired)?,
     ))
 }
 
@@ -917,5 +924,19 @@ mod tests {
             "openid email https://www.googleapis.com/auth/drive"
         )));
         assert!(has_gemini_scope(None));
+    }
+
+    #[test]
+    fn resolve_env_value_trims_whitespace_and_newlines() {
+        assert_eq!(
+            resolve_env_value(Some("  id-123.apps.googleusercontent.com\r\n "), None).as_deref(),
+            Some("id-123.apps.googleusercontent.com")
+        );
+        assert_eq!(
+            resolve_env_value(Some(" \n\t "), Some("  runtime-secret\n".to_string())).as_deref(),
+            Some("runtime-secret")
+        );
+        assert_eq!(resolve_env_value(None, Some("  \r\n ".to_string())), None);
+        assert_eq!(resolve_env_value(None, None), None);
     }
 }
