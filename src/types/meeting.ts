@@ -8,7 +8,7 @@ export type WhisperLanguage = UiLanguage | "auto";
 export type SummaryLanguage = UiLanguage | "match_ui";
 export type Theme = "light" | "dark";
 export type RecordingMode = "none" | "screen" | "wasapi" | "import";
-export type MediaMime = "video/webm" | "audio/webm" | "audio/wav" | "audio/mpeg" | "audio/mp4";
+export type MediaMime = "video/webm" | "video/mp4" | "video/quicktime" | "audio/webm" | "audio/wav" | "audio/mpeg" | "audio/mp4";
 export type ScreenMime = "video/webm";
 export type SyncStatus = "local_only" | "syncing" | "synced" | "sync_error";
 export type SegmentSource = "live" | "whisper";
@@ -76,6 +76,7 @@ export type LiveSegmentInput = {
   text: string;
   language: UiLanguage;
   recordingId?: Id | null;
+  translatedText?: string | null;
 };
 export type SaveSegmentsInput = MeetingRef & { segments: LiveSegmentInput[] };
 export type TranscriptSegment = Omit<LiveSegmentInput, "language"> & MeetingRef & {

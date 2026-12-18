@@ -167,6 +167,14 @@ export interface TranslationSchema {
   };
   transcript: {
     title: string;
+    fullText: string;
+    copy: string;
+    copied: string;
+    viewVietnamese: string;
+    viewBilingual: string;
+    viewOriginal: string;
+    otherRecording: string;
+    jumpToRecording: string;
     live: string;
     postMeeting: string;
     processing: string;

@@ -349,6 +349,7 @@ class RecorderService {
         endMs: segment.endMs,
         text: segment.text,
         language: lang,
+        ...(segment.translatedText ? { translatedText: segment.translatedText } : {}),
       });
     }
   }

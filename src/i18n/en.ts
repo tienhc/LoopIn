@@ -38,7 +38,7 @@ export const en = {
     "created": "Created",
     "duration": "Duration",
     "status": "Storage status",
-    "toggleInspector": "Transcript & bookmarks",
+    "toggleInspector": "Transcript",
     "toggleAi": "AI & actions",
     "properties": "Meeting details"
   },
@@ -51,7 +51,7 @@ export const en = {
   "recorder": {
     "screen": "App window / screen",
     "audio": "Audio only (WASAPI)",
-    "importAudio": "Import audio",
+    "importAudio": "Import audio / video",
     "start": "Start recording",
     "pause": "Pause recording",
     "resume": "Resume recording",
@@ -165,6 +165,14 @@ export const en = {
   },
   "transcript": {
     "title": "Transcript",
+    "fullText": "Full text",
+    "copy": "Copy",
+    "copied": "Copied",
+    "viewVietnamese": "Vietnamese",
+    "viewBilingual": "Bilingual",
+    "viewOriginal": "Original",
+    "otherRecording": "Other",
+    "jumpToRecording": "Jump to recording",
     "live": "Live transcription",
     "postMeeting": "Transcribe recording",
     "processing": "Transcribing…",

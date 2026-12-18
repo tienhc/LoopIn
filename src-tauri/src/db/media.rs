@@ -9,6 +9,8 @@ use std::{
 pub(crate) fn extension(mime: MediaMime) -> &'static str {
     match mime {
         MediaMime::VideoWebm | MediaMime::AudioWebm => "webm",
+        MediaMime::VideoMp4 => "mp4",
+        MediaMime::VideoQuicktime => "mov",
         MediaMime::AudioWav => "wav",
         MediaMime::AudioMpeg => "mp3",
         MediaMime::AudioMp4 => "m4a",
@@ -20,7 +22,7 @@ fn basename(value: &str) -> Option<(&str, &str)> {
     let name = value.strip_prefix("recordings/").unwrap_or(value);
     let (stem, ext) = name.rsplit_once('.')?;
     id(stem).ok()?;
-    matches!(ext, "webm" | "wav" | "mp3" | "m4a").then_some((name, ext))
+    matches!(ext, "webm" | "wav" | "mp3" | "m4a" | "mp4" | "mov").then_some((name, ext))
 }
 
 pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {

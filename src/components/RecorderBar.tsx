@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import {
   AudioLines, Circle, FolderOpen, Mic, MicOff, Monitor, Pause, PictureInPicture2, Play,
-  SlidersHorizontal, Square, Volume2, VolumeX, X,
+  Square, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "../i18n";
@@ -52,7 +52,6 @@ export function RecorderBar({ meeting, onClose }: { meeting: Meeting; onClose?: 
   const speechEnabled = useRecorder((state) => state.speechEnabled);
   const auth = useAuthStore((state) => state.auth);
   const elapsed = useRecorder((state) => Math.floor(state.elapsedMs / 1000) * 1000);
-  const [audioOpen, setAudioOpen] = useState(false);
   const [hideMicIssue, setHideMicIssue] = useState(false);
 
   const occupied = status !== "idle";
@@ -63,7 +62,7 @@ export function RecorderBar({ meeting, onClose }: { meeting: Meeting; onClose?: 
     window: t.recorder.surfaceWindow, monitor: t.recorder.surfaceMonitor,
     browser: t.recorder.surfaceBrowser, unknown: t.recorder.surfaceUnknown,
   })[source.surface] : null;
-  const showAudioMixers = mode !== "import" && (active || audioOpen);
+  const showAudioMixers = mode !== "import";
 
   return (
     <section className="recorder-bar" data-live={occupied ? "true" : "false"} aria-label={t.mediaPlayer.title}>
@@ -85,22 +84,14 @@ export function RecorderBar({ meeting, onClose }: { meeting: Meeting; onClose?: 
             {status === "saving" ? t.recorder.saving : status === "starting" ? t.recorder.starting
               : mode === "import" ? t.recorder.importAudio : t.recorder.start}
           </button>
-          <div className="ml-auto flex-row-gap">
-            {mode !== "import" && (
-              <button type="button" className="ghost-button" aria-expanded={audioOpen}
-                onClick={() => setAudioOpen((value) => !value)}>
-                <SlidersHorizontal size={14} aria-hidden="true" />
-                <span>{t.recorder.audioOptions}</span>
-                {speechEnabled && <span className="status-dot" data-status="synced" aria-hidden="true" />}
-              </button>
-            )}
-            {onClose && !occupied && (
+          {onClose && !occupied && (
+            <div className="ml-auto flex-row-gap">
               <button type="button" className="icon-button" aria-label={t.common.dismiss} title={t.common.dismiss}
                 onClick={onClose}>
                 <X size={15} aria-hidden="true" />
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </> : <>
           <span className="live-indicator" data-active={status === "recording"} aria-hidden="true" />
           <output className="elapsed recorder-clock" data-active={status === "recording"}>{clock}</output>

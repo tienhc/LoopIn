@@ -4,7 +4,7 @@ import type { Element, ElementContent, Root, RootContent, Text } from "hast";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  BookmarkPlus, Bold, CalendarDays, ChevronDown, Clock3, Code, FileCode2,
+  Bold, CalendarDays, ChevronDown, Clock3, Code, FileCode2,
   FileText, Globe, Heading1, Heading2, Heading3, ImagePlus, Italic, List,
   ListChecks, ListOrdered, Minus, Quote, Strikethrough, Table, Tag, X,
 } from "lucide-react";
@@ -119,7 +119,6 @@ export function NoteEditor({
   mediaSlot,
   compact = false,
   clockOverride,
-  recordingIdOverride,
   onMeetingUpdated,
 }: {
   meeting: Meeting;
@@ -127,7 +126,6 @@ export function NoteEditor({
   mediaSlot?: ReactNode;
   compact?: boolean;
   clockOverride?: () => number;
-  recordingIdOverride?: () => string | null;
   onMeetingUpdated?: (next: Meeting) => void;
 }) {
   const { t, language } = useTranslation();
@@ -331,31 +329,6 @@ export function NoteEditor({
     }
   }
 
-  async function addBookmark() {
-    if (notes.ime.composing.current || title.ime.composing.current || tagIme.composing.current) return;
-    try {
-      const recorderState = useRecorder.getState();
-      const playbackState = usePlaybackStore.getState();
-      const recordingId = recordingIdOverride?.()
-        ?? (recorderState.meetingId === card.id && recorderState.sessionId
-          ? recorderState.sessionId
-          : (playbackState.meetingId === card.id ? playbackState.recordingId : null)
-            ?? meeting.recordings.at(-1)?.id
-            ?? null);
-      const bookmark = await tauriApi.upsert_bookmark({
-        id: crypto.randomUUID(),
-        meetingId: card.id,
-        timestampMs: clock(),
-        label: null,
-        ...(recordingId ? { recordingId } : {}),
-      });
-      useMeetingStore.getState().applyBookmark(card.id, bookmark.id, bookmark);
-      setActionError(null);
-    } catch (error) {
-      setActionError(normalizeIpcError(error));
-    }
-  }
-
   function commitTag() {
     const value = tag.trim();
     if (!value) return;
@@ -547,11 +520,9 @@ export function NoteEditor({
         if (isImeKey(event.nativeEvent) || notes.ime.composing.current ||
             title.ime.composing.current || tagIme.composing.current || !event.ctrlKey || event.altKey || event.shiftKey) return;
         const key = event.key.toLowerCase();
-        if (key === "t" || key === "b") {
+        if (key === "t") {
           event.preventDefault();
-          if (event.repeat) return;
-          if (key === "t") insertTime();
-          else void addBookmark();
+          if (!event.repeat) insertTime();
         }
       }}>
       {!compact && (
@@ -613,10 +584,6 @@ export function NoteEditor({
             aria-keyshortcuts="Control+t" onClick={insertTime}>
             <Clock3 size={14} aria-hidden="true" /><span>{t.noteEditor.insertTimestamp}</span>
           </button>
-          <button type="button" className="ghost-button" title={t.bookmarks.shortcut}
-            aria-keyshortcuts="Control+b" onClick={() => void addBookmark()}>
-            <BookmarkPlus size={14} aria-hidden="true" /><span>{t.bookmarks.add}</span>
-          </button>
           <span className="toolbar-divider" aria-hidden="true" />
           <button type="button" className="icon-button" aria-label={t.noteEditor.heading1} title={t.noteEditor.heading1}
             aria-pressed={activeFormats.h1} onClick={() => applyHeadingOrList("h1")}><Heading1 size={15} aria-hidden="true" /></button>
@@ -677,11 +644,11 @@ export function NoteEditor({
           </details>
         </div>
         <div className="notes-toolbar-right">
-          {!error && !title.dirty && !notes.dirty && !tags.dirty && <small className="save-status">{t.noteEditor.saved}</small>}
           <div className="segments">
             {availableModes.map((item) => <button type="button" key={item} aria-pressed={mode === item}
               onClick={() => { if (!notes.ime.composing.current) setMode(item); }}>{t.noteEditor[item]}</button>)}
           </div>
+          {!error && !title.dirty && !notes.dirty && !tags.dirty && <small className="save-status">{t.noteEditor.saved}</small>}
         </div>
       </div>
 
@@ -703,7 +670,6 @@ export function NoteEditor({
             onImageFile={(file) => saveDroppedOrPastedImageFile(file)}
             onSeekTimestamp={seek}
             getTimestampText={() => formatTimestamp(clock(), language) + " "}
-            onInsertBookmarkShortcut={() => void addBookmark()}
             extractImageFile={imageFileFromTransfer}
           />
         )}

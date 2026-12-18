@@ -596,11 +596,22 @@ function isSafeSha256(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 }
 
+const VALID_MEDIA_MIMES = new Set<string>([
+  "video/webm",
+  "video/mp4",
+  "video/quicktime",
+  "audio/webm",
+  "audio/wav",
+  "audio/mpeg",
+  "audio/mp4",
+]);
+
 function isValidRemoteMedia(mode: RecordingMode, media: RemoteMedia): boolean {
+  if (!VALID_MEDIA_MIMES.has(media.mime)) return false;
   const compatible =
     (mode === "screen" && media.mime === "video/webm")
-    || (mode === "wasapi" && media.mime !== "video/webm")
-    || (mode === "import" && media.mime !== "video/webm");
+    || (mode === "wasapi" && !media.mime.startsWith("video/"))
+    || mode === "import";
   return compatible && safeId(media.fileId) && media.sizeBytes > 0 && isSafeSha256(media.sha256);
 }
 

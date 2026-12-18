@@ -75,6 +75,24 @@ impl IpcError {
     pub fn is_no_speech(&self) -> bool {
         matches!(self.message_key, ErrorKey::NoSpeechDetected)
     }
+    pub fn is_rate_limited(&self) -> bool {
+        matches!(self.message_key, ErrorKey::RateLimited)
+    }
+    pub fn is_invalid_response(&self) -> bool {
+        matches!(self.message_key, ErrorKey::InvalidResponse)
+    }
+    pub fn is_auth_or_config(&self) -> bool {
+        matches!(
+            self.message_key,
+            ErrorKey::KeyMissing
+                | ErrorKey::ProviderRejected
+                | ErrorKey::AuthRequired
+                | ErrorKey::ReauthRequired
+                | ErrorKey::GeminiApiDisabled
+                | ErrorKey::GoogleSetupRequired
+                | ErrorKey::CredentialsUnavailable
+        )
+    }
     pub fn sequence(expected_sequence: u32) -> Self {
         Self {
             message_key: ErrorKey::OutOfOrder,
@@ -137,7 +155,8 @@ wire_enum!(WhisperLanguage { Auto => "auto", Vi => "vi", En => "en", Ja => "ja" 
 wire_enum!(SummaryLanguage { MatchUi => "match_ui", Vi => "vi", En => "en", Ja => "ja" });
 wire_enum!(Theme { Light => "light", Dark => "dark" });
 wire_enum!(RecordingMode { None => "none", Screen => "screen", Wasapi => "wasapi", Import => "import" });
-wire_enum!(MediaMime { VideoWebm => "video/webm", AudioWebm => "audio/webm", AudioWav => "audio/wav",
+wire_enum!(MediaMime { VideoWebm => "video/webm", VideoMp4 => "video/mp4",
+    VideoQuicktime => "video/quicktime", AudioWebm => "audio/webm", AudioWav => "audio/wav",
     AudioMpeg => "audio/mpeg", AudioMp4 => "audio/mp4" });
 wire_enum!(ScreenMime { VideoWebm => "video/webm" });
 wire_enum!(SessionState { Recording => "recording", Paused => "paused" });
@@ -272,6 +291,7 @@ dto! {
         text: String,
         language: UiLanguage,
         #[serde(default)] recording_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] translated_text: Option<String>,
     }
     SaveSegmentsInput { meeting_id: String, segments: Vec<LiveSegmentInput> }
     TranscriptSegment {
@@ -281,6 +301,7 @@ dto! {
         start_ms: Ms,
         end_ms: Ms,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] translated_text: Option<String>,
         source: SegmentSource,
         language: SegmentLanguage,
     }

@@ -414,18 +414,19 @@ export const tauriApi: typeof DesktopApi = {
 
   importAudio(input: MeetingRef) {
     // Synchronous call into file picker preserves iOS Safari user gesture.
-    const picked = pickBrowserFile("audio/*,.mp3,.m4a,.wav,.webm");
+    const picked = pickBrowserFile("audio/*,video/*,.mp3,.m4a,.wav,.webm,.mp4,.mov");
     return picked.then(async (file) => {
       if (file.size === 0) throw ipcError("empty_recording");
       const mime = detectAudioMime(file);
       if (!mime) throw ipcError("unsupported_media");
-      const durationMs = await probeBlobDurationMs(file, 0);
+      const typed = file.type === mime ? file : new Blob([file], { type: mime });
+      const durationMs = await probeBlobDurationMs(typed, 0);
       return await webDb.saveRecordingBlob(
         input.meetingId,
         crypto.randomUUID(),
         "import",
         mime,
-        file,
+        typed,
         durationMs,
       );
     });

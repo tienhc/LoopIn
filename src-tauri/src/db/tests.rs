@@ -142,6 +142,7 @@ fn unicode_search_finds_vietnamese_and_japanese_in_mixed_meetings() {
                 end_ms: 50,
                 text: "Follow-up: họp nhóm / 次の打ち合わせを決める".into(),
                 language: UiLanguage::Ja,
+                translated_text: None,
             }],
         },
     )
@@ -194,6 +195,7 @@ fn child_crud_and_meeting_delete_preserve_other_meetings() {
         end_ms: 50,
         text: text.into(),
         language: UiLanguage::Vi,
+        translated_text: None,
     };
     let live = Database::save_transcript_segments(
         db,
@@ -345,6 +347,7 @@ fn unicode_search_ranks_fields_and_pages_without_duplicates() {
                 end_ms: 8,
                 text: "会議資料 50% ｶﾞ".into(),
                 language: UiLanguage::Ja,
+                translated_text: None,
             }],
         },
     )
@@ -535,6 +538,7 @@ fn multi_recording_whisper_replace_preserves_other_recordings_and_orders_by_clip
         start_ms: 2000,
         end_ms: 3000,
         text: "Clip 1 segment".into(),
+        translated_text: Some("Đoạn clip 1".into()),
         source: SegmentSource::Whisper,
         language: SegmentLanguage::En,
     };
@@ -550,6 +554,7 @@ fn multi_recording_whisper_replace_preserves_other_recordings_and_orders_by_clip
                 end_ms: 200,
                 text: "Clip 2 live".into(),
                 language: UiLanguage::Vi,
+                translated_text: Some("Bản trực tiếp 2".into()),
             }],
         },
     )
@@ -576,6 +581,7 @@ fn multi_recording_whisper_replace_preserves_other_recordings_and_orders_by_clip
         start_ms: 500,
         end_ms: 900,
         text: "Clip 2 whisper".into(),
+        translated_text: Some("Bản chép 2".into()),
         source: SegmentSource::Whisper,
         language: SegmentLanguage::Ja,
     };
@@ -662,4 +668,225 @@ fn migration_007_repairs_legacy_v6_provider_settings_and_drops_orphans() {
     )
     .unwrap();
     assert_eq!(updated.whisper_provider, WhisperProvider::Gemini);
+}
+
+#[test]
+fn migration_009_allows_video_imports_and_preserves_foreign_keys() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(&fixture.0).unwrap();
+    let meeting_empty = Uuid::new_v4().to_string();
+    let meeting_populated = Uuid::new_v4().to_string();
+    let clip_id = Uuid::new_v4().to_string();
+    let seg_id = Uuid::new_v4().to_string();
+    let bm_id = Uuid::new_v4().to_string();
+    let action_id = Uuid::new_v4().to_string();
+    let staging_id = Uuid::new_v4().to_string();
+    {
+        let conn = Connection::open(fixture.0.join("loopin.db")).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (index, sql) in MIGRATIONS.iter().take(8).enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations VALUES (?1, ?2)",
+                params![index as u32 + 1, 1_i64],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO meetings (
+                id, title, created_at, updated_at, duration_ms, recording_mode,
+                media_path, media_mime, spoken_language, notes_markdown
+             ) VALUES (?1, 'Empty', 100, 100, 0, 'none', NULL, NULL, 'vi-VN', '')",
+            [&meeting_empty],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meetings (
+                id, title, created_at, updated_at, duration_ms, recording_mode,
+                media_path, media_mime, spoken_language, notes_markdown
+             ) VALUES (?1, 'Imported WAV', 100, 200, 1500, 'import', 'clip.wav', 'audio/wav', 'ja-JP', 'notes')",
+            [&meeting_populated],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meeting_recordings (
+                id, meeting_id, sort_order, recording_mode, media_path, media_mime, duration_ms, created_at
+             ) VALUES (?1, ?2, 0, 'import', 'clip.wav', 'audio/wav', 1500, 200)",
+            params![clip_id, meeting_populated],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transcript_segments (
+                id, meeting_id, start_ms, end_ms, text, source, language, recording_id, translated_text
+             ) VALUES (?1, ?2, 0, 1000, 'こんにちは', 'whisper', 'ja', ?3, 'Xin chào')",
+            params![seg_id, meeting_populated, clip_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bookmarks (id, meeting_id, timestamp_ms, label, created_at, recording_id)
+             VALUES (?1, ?2, 500, 'mark', 200, ?3)",
+            params![bm_id, meeting_populated, clip_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO action_items (id, meeting_id, text, completed, sort_order)
+             VALUES (?1, ?2, 'Follow up', 0, 0)",
+            params![action_id, meeting_populated],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meeting_create_requests (meeting_id, title, spoken_language)
+             VALUES (?1, 'Imported WAV', 'ja-JP')",
+            [&meeting_populated],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media_staging (session_id, meeting_id, kind, phase, mime, bytes_committed, duration_ms)
+             VALUES (?1, ?2, 'import', 'publishing', 'audio/wav', 1024, 1500)",
+            params![staging_id, meeting_populated],
+        )
+        .unwrap();
+        let sha = vec![0xAB_u8; 32];
+        conn.execute(
+            "INSERT INTO screen_chunks (session_id, sequence, end_offset, active_ms, sha256)
+             VALUES (?1, 0, 1024, 1500, ?2)",
+            params![staging_id, sha],
+        )
+        .unwrap();
+    }
+
+    let database = Database::open(fixture.0.clone()).unwrap();
+    let db = &mut *database.connection.lock().unwrap();
+
+    let versions: Vec<u32> = db
+        .prepare("SELECT version FROM schema_migrations ORDER BY version")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(versions.into_iter().eq(1..=MIGRATIONS.len() as u32));
+
+    let fk_violations: i64 = {
+        let mut stmt = db.prepare("PRAGMA foreign_key_check").unwrap();
+        stmt.query_map([], |_| Ok(1_i64)).unwrap().count() as i64
+    };
+    assert_eq!(fk_violations, 0);
+    assert!(db
+        .pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+        .unwrap());
+    assert!(!db
+        .pragma_query_value(None, "legacy_alter_table", |row| row.get::<_, bool>(0))
+        .unwrap());
+
+    let stale_refs: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE sql IS NOT NULL AND instr(sql, '_old') > 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stale_refs, 0);
+
+    let index_count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND name IN ('meetings_recent_idx', 'meeting_recordings_order_idx')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(index_count, 2);
+
+    let (seg_text, seg_tr): (String, Option<String>) = db
+        .query_row(
+            "SELECT text, translated_text FROM transcript_segments WHERE id = ?1",
+            [&seg_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(seg_text, "こんにちは");
+    assert_eq!(seg_tr.as_deref(), Some("Xin chào"));
+
+    for (mime, ext) in [
+        ("video/mp4", "mp4"),
+        ("video/quicktime", "mov"),
+        ("video/webm", "webm"),
+    ] {
+        let m_id = Uuid::new_v4().to_string();
+        let r_id = Uuid::new_v4().to_string();
+        let s_id = Uuid::new_v4().to_string();
+        let path = format!("{r_id}.{ext}");
+        db.execute(
+            "INSERT INTO meetings (
+                id, title, created_at, updated_at, duration_ms, recording_mode,
+                media_path, media_mime, spoken_language, notes_markdown
+             ) VALUES (?1, 'Video import', 100, 100, 1000, 'import', ?2, ?3, 'en-US', '')",
+            params![m_id, path, mime],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO meeting_recordings (
+                id, meeting_id, sort_order, recording_mode, media_path, media_mime, duration_ms, created_at
+             ) VALUES (?1, ?2, 0, 'import', ?3, ?4, 1000, 100)",
+            params![r_id, m_id, path, mime],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO media_staging (session_id, meeting_id, kind, phase, mime, bytes_committed, duration_ms)
+             VALUES (?1, ?2, 'import', 'writing', ?3, 0, 0)",
+            params![s_id, m_id, mime],
+        )
+        .unwrap();
+    }
+
+    let bad_id = Uuid::new_v4().to_string();
+    for bad_mode in ["screen", "wasapi"] {
+        assert!(db
+            .execute(
+                "INSERT INTO meetings (
+                    id, title, created_at, updated_at, duration_ms, recording_mode,
+                    media_path, media_mime, spoken_language, notes_markdown
+                 ) VALUES (?1, 'Bad', 100, 100, 1000, ?2, 'bad.mp4', 'video/mp4', 'en-US', '')",
+                params![bad_id, bad_mode],
+            )
+            .is_err());
+    }
+    assert!(db
+        .execute(
+            "INSERT INTO meetings (
+                id, title, created_at, updated_at, duration_ms, recording_mode,
+                media_path, media_mime, spoken_language, notes_markdown
+             ) VALUES (?1, 'Bad AVI', 100, 100, 1000, 'import', 'bad.avi', 'video/x-msvideo', 'en-US', '')",
+            [&bad_id],
+        )
+        .is_err());
+
+    // ON DELETE CASCADE from meetings -> all child tables still works after migration.
+    db.execute("DELETE FROM meetings WHERE id = ?1", [&meeting_populated])
+        .unwrap();
+    for table in [
+        "meeting_recordings",
+        "transcript_segments",
+        "bookmarks",
+        "action_items",
+        "meeting_create_requests",
+        "media_staging",
+    ] {
+        let count: i64 = db
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE meeting_id = ?1"),
+                [&meeting_populated],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "expected {table} rows to cascade delete");
+    }
+    let chunk_count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM screen_chunks WHERE session_id = ?1",
+            [&staging_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(chunk_count, 0);
 }

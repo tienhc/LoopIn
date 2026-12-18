@@ -28,6 +28,7 @@ struct Copy {
     assignee: String,
     due_date: String,
     notes: String,
+    #[allow(dead_code)]
     bookmarks: String,
     transcript: String,
     recording_label: String,
@@ -147,17 +148,7 @@ fn render(meeting: &Meeting, copy: &Copy, markdown: bool) -> String {
     } else {
         plain_notes(&meeting.notes_markdown)
     };
-    out.push_str(&format!(
-        "\n{heading}{}\n\n{}\n\n{heading}{}\n\n",
-        copy.notes, notes, copy.bookmarks
-    ));
-    for bookmark in &meeting.bookmarks {
-        out.push_str(&format!(
-            "- [{}] {}\n",
-            timestamp(bookmark.timestamp_ms),
-            literal(bookmark.label.as_deref().unwrap_or_default())
-        ));
-    }
+    out.push_str(&format!("\n{heading}{}\n\n{}\n", copy.notes, notes));
     out.push_str(&format!("\n{heading}{}\n\n", copy.transcript));
     let show_recording = meeting.recordings.len() > 1;
     let mut current_recording: Option<&str> = None;
@@ -172,10 +163,19 @@ fn render(meeting: &Meeting, copy: &Copy, markdown: bool) -> String {
             }
         }
         out.push_str(&format!(
-            "[{}] {}\n\n",
+            "[{}] {}\n",
             timestamp(segment.start_ms),
             literal(&segment.text)
         ));
+        if let Some(vi) = segment
+            .translated_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.push_str(&format!("{}\n", literal(vi)));
+        }
+        out.push('\n');
     }
     out
 }
@@ -407,6 +407,7 @@ mod tests {
             start_ms: 3_661_000,
             end_ms: 3_662_000,
             text: "Họp khách hàngとの打ち合わせ".into(),
+            translated_text: Some("Họp trao đổi với khách hàng".into()),
             source: SegmentSource::Live,
             language: SegmentLanguage::Ja,
         }];
@@ -445,14 +446,15 @@ mod tests {
             "- [ ] 資料を確認",
             "- [x] Đã duyệt",
             "- [ ] 未確認",
-            "- [04:18] Quyết định 決定",
             "[01:01:01] Họp khách hàngとの打ち合わせ",
+            "Họp trao đổi với khách hàng",
         ] {
             assert!(
                 output.lines().any(|actual| actual == line),
                 "Expected {line:?} in {output:?}"
             );
         }
+        assert!(!output.contains("Quyết định 決定"));
     }
 
     #[test]

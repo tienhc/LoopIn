@@ -1202,7 +1202,7 @@ fn validate_remote_file_meta(
     let compatible = match mode {
         RecordingMode::Screen => mime == MediaMime::VideoWebm,
         RecordingMode::Wasapi => mime == MediaMime::AudioWav,
-        RecordingMode::Import => mime != MediaMime::VideoWebm,
+        RecordingMode::Import => true,
         RecordingMode::None => false,
     };
     if !compatible
@@ -1448,11 +1448,16 @@ async fn validate_and_download_clip(
     let media_mime = remote.mime;
     let validated = tokio::task::spawn_blocking(move || -> Result<_> {
         let input = file.reopen().map_err(|_| ErrorKey::DiskIo)?;
-        let duration = if media_mime == MediaMime::VideoWebm {
-            crate::recording::containers::validate_webm(input, size, &checked_root)?
-        } else {
-            crate::recording::containers::audio_duration(input, media_mime)
-                .map_err(|_| ErrorKey::InvalidRestore)?
+        let duration = match (recording_mode, media_mime) {
+            (RecordingMode::Screen, MediaMime::VideoWebm) => {
+                crate::recording::containers::validate_webm(input, size, &checked_root)?
+            }
+            (_, MediaMime::VideoWebm) => {
+                crate::recording::containers::webm_video_duration(input, size)
+                    .map_err(|_| ErrorKey::InvalidRestore)?
+            }
+            _ => crate::recording::containers::audio_duration(input, media_mime)
+                .map_err(|_| ErrorKey::InvalidRestore)?,
         };
         if duration.abs_diff(expected_duration) > 250 {
             return Err(ErrorKey::InvalidRestore.into());
@@ -1981,5 +1986,26 @@ mod tests {
 
         multi.meeting.duration_ms = 999;
         assert!(validate_bundle(&multi, &id).is_err());
+    }
+
+    #[test]
+    fn remote_import_accepts_video_and_rejects_mismatched_modes() {
+        let sha = "b".repeat(64);
+        for mime in [
+            MediaMime::VideoMp4,
+            MediaMime::VideoQuicktime,
+            MediaMime::VideoWebm,
+            MediaMime::AudioMp4,
+        ] {
+            validate_remote_file_meta(RecordingMode::Import, mime, "file_ok", 1024, &sha).unwrap();
+        }
+        assert!(
+            validate_remote_file_meta(RecordingMode::Screen, MediaMime::VideoMp4, "f1", 1024, &sha)
+                .is_err()
+        );
+        assert!(
+            validate_remote_file_meta(RecordingMode::Wasapi, MediaMime::VideoMp4, "f2", 1024, &sha)
+                .is_err()
+        );
     }
 }

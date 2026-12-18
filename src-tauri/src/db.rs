@@ -33,6 +33,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/005_multi_recordings.sql"),
     include_str!("../migrations/006_gemini_google_auth.sql"),
     include_str!("../migrations/007_gemini_provider_repair.sql"),
+    include_str!("../migrations/008_transcript_translation.sql"),
+    include_str!("../migrations/009_import_video.sql"),
 ];
 
 #[derive(Clone)]
@@ -70,6 +72,18 @@ impl Database {
             FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
             |ctx| Ok(normalize_search(ctx.get_raw(0).as_str()?)),
         )?;
+        let needs_migration = !connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? || connection.query_row(
+            "SELECT COUNT(*) < ?1 FROM schema_migrations",
+            [MIGRATIONS.len() as i64],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if needs_migration {
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+        }
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations')",
@@ -94,12 +108,28 @@ impl Database {
                 params![index as u32 + 1, now()],
             )?;
         }
+        if applied.len() < MIGRATIONS.len() {
+            tx.pragma_update(None, "legacy_alter_table", "OFF")?;
+            let fk_violation = {
+                let mut check = tx.prepare("PRAGMA foreign_key_check")?;
+                check.exists([])?
+            };
+            if fk_violation {
+                return Err(ErrorKey::Database.into());
+            }
+        }
         settings::initialize(&tx)?;
         tx.execute(
             "UPDATE meetings SET sync_status = 'sync_error' WHERE sync_status = 'syncing'",
             [],
         )?;
         tx.commit()?;
+        if needs_migration {
+            connection.pragma_update(None, "foreign_keys", "ON")?;
+            if !connection.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))? {
+                return Err(ErrorKey::Database.into());
+            }
+        }
         media::retry_cleanup(&mut connection, &recordings)?;
         media::clean_interrupted_downloads(&recordings);
 
@@ -405,6 +435,11 @@ impl Database {
                 return Err(ErrorKey::InvalidInput.into());
             }
             text_len(&segment.text, 1, 16384)?;
+            let translated_text = segment
+                .translated_text
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            optional_text(translated_text.as_deref(), 16384)?;
             if !seen.insert(segment.id.clone()) {
                 return Err(ErrorKey::Conflict.into());
             }
@@ -415,12 +450,13 @@ impl Database {
                 start_ms: segment.start_ms,
                 end_ms: segment.end_ms,
                 text: segment.text,
+                translated_text,
                 language: segment.language.into(),
                 source: SegmentSource::Live,
             };
             let existing = tx
                 .query_row(
-                    "SELECT id, meeting_id, recording_id, start_ms, end_ms, text, source, language
+                    "SELECT id, meeting_id, recording_id, start_ms, end_ms, text, source, language, translated_text
                  FROM transcript_segments WHERE id = ?1",
                     [&segment.id],
                     transcript,
@@ -431,8 +467,8 @@ impl Database {
                 Some(_) => (),
                 None => {
                     tx.execute(
-                        "INSERT INTO transcript_segments (id, meeting_id, recording_id, start_ms, end_ms, text, source, language)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'live', ?7)",
+                        "INSERT INTO transcript_segments (id, meeting_id, recording_id, start_ms, end_ms, text, source, language, translated_text)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'live', ?7, ?8)",
                         params![
                             segment.id,
                             segment.meeting_id,
@@ -440,7 +476,8 @@ impl Database {
                             segment.start_ms as i64,
                             segment.end_ms as i64,
                             segment.text,
-                            enum_text(segment.language)
+                            enum_text(segment.language),
+                            segment.translated_text
                         ],
                     )?;
                     changed = true;
@@ -712,6 +749,12 @@ fn transcript(row: &Row<'_>) -> rusqlite::Result<TranscriptSegment> {
         .get::<_, Option<String>>(2)?
         .map(|value| checked(value, |value| id(value)))
         .transpose()?;
+    let translated_text = row
+        .get::<_, Option<String>>(8)?
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    optional_text(translated_text.as_deref(), 16384)
+        .map_err(|_| rusqlite::Error::InvalidColumnType(8, "translated_text".into(), rusqlite::types::Type::Text))?;
     Ok(TranscriptSegment {
         id: checked(row.get::<_, String>(0)?, |value| id(value))?,
         meeting_id: row.get(1)?,
@@ -719,6 +762,7 @@ fn transcript(row: &Row<'_>) -> rusqlite::Result<TranscriptSegment> {
         start_ms: decode_ms(row.get(3)?)?,
         end_ms: decode_ms(row.get(4)?)?,
         text: checked(row.get::<_, String>(5)?, |value| text_len(value, 1, 16384))?,
+        translated_text,
         source: enum_col(row, 6)?,
         language: enum_col(row, 7)?,
     })
@@ -850,7 +894,7 @@ pub(crate) fn snapshot(db: &Connection, recordings_root: &Path, key: &str) -> Re
         last_synced_at,
         transcript_segments: children(
             db,
-            "SELECT ts.id, ts.meeting_id, ts.recording_id, ts.start_ms, ts.end_ms, ts.text, ts.source, ts.language
+            "SELECT ts.id, ts.meeting_id, ts.recording_id, ts.start_ms, ts.end_ms, ts.text, ts.source, ts.language, ts.translated_text
             FROM transcript_segments AS ts
             LEFT JOIN meeting_recordings AS mr ON mr.id = ts.recording_id AND mr.meeting_id = ts.meeting_id
             WHERE ts.meeting_id = ?1

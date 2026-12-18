@@ -226,10 +226,14 @@ export function detectAudioMime(file: File): MediaMime | null {
   if (baseType === "audio/wav" || baseType === "audio/x-wav" || baseType === "audio/wave") return "audio/wav";
   if (baseType === "audio/webm") return "audio/webm";
   if (baseType === "video/webm") return "video/webm";
+  if (baseType === "video/mp4" || baseType === "video/x-m4v") return "video/mp4";
+  if (baseType === "video/quicktime") return "video/quicktime";
 
   const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
   if (ext === "mp3") return "audio/mpeg";
-  if (ext === "m4a" || ext === "mp4") return "audio/mp4";
+  if (ext === "m4a") return "audio/mp4";
+  if (ext === "mp4") return "video/mp4";
+  if (ext === "mov") return "video/quicktime";
   if (ext === "wav") return "audio/wav";
   if (ext === "webm") return "audio/webm";
   return null;
@@ -240,6 +244,10 @@ export function mimeExtension(mime: MediaMime): string {
     case "video/webm":
     case "audio/webm":
       return "webm";
+    case "video/mp4":
+      return "mp4";
+    case "video/quicktime":
+      return "mov";
     case "audio/wav":
       return "wav";
     case "audio/mpeg":

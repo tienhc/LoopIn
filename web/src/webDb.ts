@@ -577,6 +577,7 @@ export const webDb = {
       if (!trimmed) continue;
       const startMs = Math.max(0, Math.round(seg.startMs));
       const endMs = Math.max(startMs, Math.round(seg.endMs));
+      const translated = seg.translatedText?.trim() || "";
       const next: TranscriptSegment = {
         id: seg.id,
         meetingId: input.meetingId,
@@ -584,6 +585,7 @@ export const webDb = {
         startMs,
         endMs,
         text: trimmed,
+        ...(translated ? { translatedText: translated } : {}),
         source: "live",
         language: seg.language,
       };

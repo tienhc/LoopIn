@@ -191,6 +191,142 @@ pub fn repair_wav(path: &Path, bytes: u64) -> Result<u64> {
     Ok(data * 1000 / 96_000)
 }
 
+pub fn webm_has_video(input: &mut File) -> Result<bool> {
+    let length = disk(input.metadata())?.len();
+    disk(jump(input, 0))?;
+    let mut magic = [0u8; 4];
+    input
+        .read_exact(&mut magic)
+        .map_err(|_| ErrorKey::UnsupportedMedia)?;
+    if magic != EBML.to_be_bytes() {
+        return Err(ErrorKey::UnsupportedMedia.into());
+    }
+    disk(jump(input, 0))?;
+    let (_, segment) = webm_header(input, length).map_err(|_| ErrorKey::UnsupportedMedia)?;
+    while let Some(child) =
+        element(input, segment.end).map_err(|_| ErrorKey::UnsupportedMedia)?
+    {
+        if child.id == TRACKS {
+            if !child.complete {
+                return Err(ErrorKey::UnsupportedMedia.into());
+            }
+            let (video, audio) =
+                tracks(input, child).map_err(|_| ErrorKey::UnsupportedMedia)?;
+            disk(jump(input, 0))?;
+            return match (video, audio) {
+                (Some(_), _) => Ok(true),
+                (None, true) => Ok(false),
+                (None, false) => Err(ErrorKey::UnsupportedMedia.into()),
+            };
+        }
+        disk(jump(input, child.end))?;
+    }
+    Err(ErrorKey::UnsupportedMedia.into())
+}
+
+pub fn webm_video_duration(source: File, limit: u64) -> Result<u64> {
+    let mut input = BufReader::new(source);
+    map_webm_io(jump(&mut input, 0))?;
+    let (_, segment) = map_webm_io(webm_header(&mut input, limit))?;
+    let mut scale = 1_000_000u64;
+    let mut info_seen = false;
+    let mut info_duration_ticks: Option<f64> = None;
+    let mut video: Option<u64> = None;
+    let mut last_video: Option<u64> = None;
+    let mut saw_cluster = false;
+
+    map_webm_io(jump(&mut input, segment.data))?;
+    while let Some(item) = map_webm_io(trailing_element(&mut input, segment.end))? {
+        let mut next = item.end;
+        match item.id {
+            INFO if item.complete && !info_seen => {
+                info_seen = true;
+                while let Some(child) = map_webm_io(element(&mut input, item.end))? {
+                    match child.id {
+                        0x2AD7B1 => {
+                            scale = map_webm_io(integer(&mut input, child.end - child.data))?;
+                            if scale == 0 {
+                                return Err(ErrorKey::UnsupportedMedia.into());
+                            }
+                        }
+                        0x4489 => {
+                            let len = child.end - child.data;
+                            info_duration_ticks = Some(match len {
+                                4 => {
+                                    let mut bytes = [0u8; 4];
+                                    map_webm_io(input.read_exact(&mut bytes))?;
+                                    f64::from(f32::from_be_bytes(bytes))
+                                }
+                                8 => {
+                                    let mut bytes = [0u8; 8];
+                                    map_webm_io(input.read_exact(&mut bytes))?;
+                                    f64::from_be_bytes(bytes)
+                                }
+                                _ => return Err(ErrorKey::UnsupportedMedia.into()),
+                            });
+                        }
+                        _ => {}
+                    }
+                    map_webm_io(jump(&mut input, child.end))?;
+                }
+            }
+            TRACKS if item.complete && video.is_none() => {
+                let (v, _) = map_webm_io(tracks(&mut input, item))?;
+                video = Some(v.ok_or(ErrorKey::UnsupportedMedia)?);
+            }
+            CLUSTER => {
+                let track = video.ok_or(ErrorKey::UnsupportedMedia)?;
+                saw_cluster = true;
+                if let Some(ticks) = info_duration_ticks.filter(|t| t.is_finite() && *t > 0.0) {
+                    let ms = ticks * scale as f64 / 1_000_000.0;
+                    if !ms.is_finite() || !(1.0..=9_007_199_254_740_991.0).contains(&ms) {
+                        return Err(ErrorKey::UnsupportedMedia.into());
+                    }
+                    return Ok(ms.round() as u64);
+                }
+                let mut timestamp = None;
+                while let Some(child) = map_webm_io(trailing_element(&mut input, item.end))? {
+                    if matches!(
+                        child.id,
+                        CLUSTER | INFO | TRACKS | CUES | 0x114d9b74 | 0x1254c367 | 0x1043a770
+                    ) {
+                        next = child.start;
+                        break;
+                    }
+                    if !child.complete {
+                        break;
+                    }
+                    if child.id == 0xE7 {
+                        timestamp = Some(map_webm_io(integer(&mut input, child.end - child.data))?);
+                    } else if let Some((block_track, offset, _)) =
+                        map_webm_io(block_info(&mut input, child))?
+                    {
+                        if let Some(time) = timestamp.filter(|_| block_track == track) {
+                            let ts = time.saturating_add_signed(i64::from(offset));
+                            last_video = Some(last_video.unwrap_or(0u64).max(ts));
+                        }
+                    }
+                    map_webm_io(jump(&mut input, child.end))?;
+                }
+            }
+            _ => {}
+        }
+        map_webm_io(jump(&mut input, next))?;
+    }
+
+    if video.is_none() {
+        return Err(ErrorKey::UnsupportedMedia.into());
+    }
+    let Some(last) = last_video.filter(|_| saw_cluster) else {
+        return Err(ErrorKey::EmptyRecording.into());
+    };
+    let duration_ms = last as f64 * scale as f64 / 1_000_000.0 + 1000.0 / 30.0;
+    if !duration_ms.is_finite() || !(1.0..=9_007_199_254_740_991.0).contains(&duration_ms) {
+        return Err(ErrorKey::UnsupportedMedia.into());
+    }
+    Ok(duration_ms.round() as u64)
+}
+
 pub fn audio_duration(mut input: File, mime: MediaMime) -> Result<u64> {
     let invalid = || ErrorKey::UnsupportedMedia.into();
     let length = disk(input.metadata())?.len();
@@ -202,6 +338,8 @@ pub fn audio_duration(mut input: File, mime: MediaMime) -> Result<u64> {
     let ext = match mime {
         MediaMime::AudioWav if &magic[..4] == b"RIFF" && &magic[8..] == b"WAVE" => "wav",
         MediaMime::AudioMp4 if &magic[4..8] == b"ftyp" => "m4a",
+        MediaMime::VideoMp4 if &magic[4..8] == b"ftyp" => "mp4",
+        MediaMime::VideoQuicktime if &magic[4..8] == b"ftyp" => "mov",
         MediaMime::AudioMpeg
             if magic.starts_with(b"ID3") || magic[0] == 0xff && magic[1] & 0xe0 == 0xe0 =>
         {
@@ -241,6 +379,68 @@ pub fn audio_duration(mut input: File, mime: MediaMime) -> Result<u64> {
         )
         .map_err(|_| ErrorKey::UnsupportedMedia)?
         .format;
+    if matches!(mime, MediaMime::VideoMp4 | MediaMime::VideoQuicktime) {
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| {
+                t.codec_params.codec != CODEC_TYPE_NULL
+                    && t.codec_params.sample_rate.is_some()
+                    && t.codec_params.time_base.is_some()
+            })
+            .or_else(|| {
+                format.tracks().iter().find(|t| {
+                    t.codec_params.sample_rate.is_some() && t.codec_params.time_base.is_some()
+                })
+            })
+            .or_else(|| {
+                format
+                    .tracks()
+                    .iter()
+                    .find(|t| t.codec_params.time_base.is_some())
+            })
+            .ok_or_else(invalid)?;
+        let time = track
+            .codec_params
+            .time_base
+            .filter(|tb| tb.numer > 0 && tb.denom > 0)
+            .ok_or_else(invalid)?;
+        let last = if let Some(frames) = track
+            .codec_params
+            .n_frames
+            .filter(|&n| n > 0 && n != u64::from(u32::MAX) && n != u64::MAX)
+        {
+            frames
+        } else {
+            let id = track.id;
+            let mut packet_last = 0u64;
+            loop {
+                match format.next_packet() {
+                    Ok(packet) if packet.track_id() == id => {
+                        packet_last = packet_last.max(packet.ts().saturating_add(packet.dur()));
+                    }
+                    Ok(_) => {}
+                    Err(ProbeError::IoError(err)) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                        break
+                    }
+                    Err(_) => return Err(invalid()),
+                }
+            }
+            packet_last
+        };
+        let duration = time.calc_time(last);
+        let duration = duration
+            .seconds
+            .saturating_mul(1000)
+            .saturating_add((duration.frac * 1000.0).round() as u64);
+        if duration == 0 {
+            return Err(ErrorKey::EmptyRecording.into());
+        }
+        if duration > 9_007_199_254_740_991 {
+            return Err(invalid());
+        }
+        return Ok(duration);
+    }
     let track = format.default_track().ok_or_else(invalid)?;
     let params = &track.codec_params;
     let valid = match mime {
@@ -920,6 +1120,13 @@ mod tests {
 
         let original_size = raw.len() as u64;
         assert!(audio_duration(File::open(&src_path).unwrap(), MediaMime::AudioWebm).is_err());
+        let mut probe_video = File::open(&src_path).unwrap();
+        assert!(webm_has_video(&mut probe_video).unwrap());
+        assert_eq!(probe_video.stream_position().unwrap(), 0);
+        assert_eq!(
+            webm_video_duration(probe_video, original_size).unwrap(),
+            20_000
+        );
 
         let chunks =
             extract_webm_audio_chunks(File::open(&src_path).unwrap(), 10_000, 8 * 1024 * 1024)
@@ -930,9 +1137,213 @@ mod tests {
         let extracted_total: u64 = chunks.iter().map(|c| c.size).sum();
         assert!(extracted_total < original_size / 5);
         for chunk in &chunks {
-            let file = chunk.file.try_clone().unwrap();
+            let mut probe_audio = chunk.file.try_clone().unwrap();
+            assert!(!webm_has_video(&mut probe_audio).unwrap());
+            assert!(webm_video_duration(probe_audio, chunk.size).is_err());
+            let mut file = chunk.file.try_clone().unwrap();
+            file.rewind().unwrap();
             let dur = audio_duration(file, MediaMime::AudioWebm).unwrap();
             assert!(dur >= 4_000);
         }
+
+        // Video WebM without INFO.Duration falls back to cluster scan.
+        let mut no_dur_info = Vec::new();
+        field(&mut no_dur_info, 0x2AD7B1, &[0x0F, 0x42, 0x40]).unwrap();
+        let mut no_dur_seg = Vec::new();
+        field(&mut no_dur_seg, INFO, &no_dur_info).unwrap();
+        field(&mut no_dur_seg, TRACKS, &tracks_body).unwrap();
+        for ts in [0u64, 8_000, 16_000] {
+            let mut cluster_body = Vec::new();
+            field(&mut cluster_body, 0xE7, &encode_uint(ts)).unwrap();
+            field(&mut cluster_body, 0xA3, &video_block).unwrap();
+            field(&mut no_dur_seg, CLUSTER, &cluster_body).unwrap();
+        }
+        let mut no_dur_raw = Vec::new();
+        field(&mut no_dur_raw, EBML, &ebml_body).unwrap();
+        field(&mut no_dur_raw, SEGMENT, &no_dur_seg).unwrap();
+        let no_dur_path = dir.path().join("no_dur.webm");
+        std::fs::write(&no_dur_path, &no_dur_raw).unwrap();
+        assert_eq!(
+            webm_video_duration(File::open(&no_dur_path).unwrap(), no_dur_raw.len() as u64)
+                .unwrap(),
+            16_033
+        );
+    }
+
+    fn atom(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn full_atom(tag: &[u8; 4], version: u8, flags: [u8; 3], payload: &[u8]) -> Vec<u8> {
+        let mut body = Vec::with_capacity(4 + payload.len());
+        body.push(version);
+        body.extend_from_slice(&flags);
+        body.extend_from_slice(payload);
+        atom(tag, &body)
+    }
+
+    fn build_isomp4_track(
+        track_id: u32,
+        is_audio: bool,
+        timescale: u32,
+        duration: u32,
+    ) -> Vec<u8> {
+        let mut tkhd = Vec::new();
+        tkhd.extend_from_slice(&0u32.to_be_bytes()); // ctime
+        tkhd.extend_from_slice(&0u32.to_be_bytes()); // mtime
+        tkhd.extend_from_slice(&track_id.to_be_bytes());
+        tkhd.extend_from_slice(&0u32.to_be_bytes()); // reserved
+        tkhd.extend_from_slice(&duration.to_be_bytes());
+        tkhd.extend_from_slice(&[0u8; 16]); // reserved/layer/alt/vol
+        tkhd.extend_from_slice(&[0u8; 44]); // matrix + w/h
+
+        let mut mdhd = Vec::new();
+        mdhd.extend_from_slice(&0u32.to_be_bytes());
+        mdhd.extend_from_slice(&0u32.to_be_bytes());
+        mdhd.extend_from_slice(&timescale.to_be_bytes());
+        mdhd.extend_from_slice(&duration.to_be_bytes());
+        mdhd.extend_from_slice(&[0u8; 4]); // lang + quality
+
+        let mut hdlr = Vec::new();
+        hdlr.extend_from_slice(&0u32.to_be_bytes()); // component type
+        hdlr.extend_from_slice(if is_audio { b"soun" } else { b"vide" });
+        hdlr.extend_from_slice(&[0u8; 12]);
+        hdlr.push(0);
+
+        let entry = if is_audio {
+            let mut body = Vec::new();
+            body.extend_from_slice(&[0u8; 6]);
+            body.extend_from_slice(&1u16.to_be_bytes()); // data ref index
+            body.extend_from_slice(&0u16.to_be_bytes()); // version 0
+            body.extend_from_slice(&[0u8; 6]); // revision + vendor
+            body.extend_from_slice(&1u16.to_be_bytes()); // channels
+            body.extend_from_slice(&16u16.to_be_bytes()); // sample size
+            body.extend_from_slice(&[0u8; 4]); // compression id + packet size
+            body.extend_from_slice(&(44_100u32 << 16).to_be_bytes()); // 16.16 sample rate
+            atom(b"sowt", &body)
+        } else {
+            atom(b"avc1", &[0u8; 78])
+        };
+
+        let mut stsd_payload = Vec::new();
+        stsd_payload.extend_from_slice(&1u32.to_be_bytes());
+        stsd_payload.extend_from_slice(&entry);
+
+        let mut stts_payload = Vec::new();
+        stts_payload.extend_from_slice(&1u32.to_be_bytes());
+        stts_payload.extend_from_slice(&1u32.to_be_bytes());
+        stts_payload.extend_from_slice(&duration.to_be_bytes());
+
+        let mut stsc_payload = Vec::new();
+        stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+        stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+        stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+        stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+
+        let mut stsz_payload = Vec::new();
+        stsz_payload.extend_from_slice(&0u32.to_be_bytes()); // constant sample size
+        stsz_payload.extend_from_slice(&1u32.to_be_bytes()); // count
+        stsz_payload.extend_from_slice(&4u32.to_be_bytes()); // sample 1 size
+
+        let mut stco_payload = Vec::new();
+        stco_payload.extend_from_slice(&1u32.to_be_bytes());
+        stco_payload.extend_from_slice(&0u32.to_be_bytes());
+
+        let mut stbl_body = Vec::new();
+        stbl_body.extend_from_slice(&full_atom(b"stsd", 0, [0; 3], &stsd_payload));
+        stbl_body.extend_from_slice(&full_atom(b"stts", 0, [0; 3], &stts_payload));
+        stbl_body.extend_from_slice(&full_atom(b"stsc", 0, [0; 3], &stsc_payload));
+        stbl_body.extend_from_slice(&full_atom(b"stsz", 0, [0; 3], &stsz_payload));
+        stbl_body.extend_from_slice(&full_atom(b"stco", 0, [0; 3], &stco_payload));
+
+        let minf_body = atom(b"stbl", &stbl_body);
+        let mut mdia_body = Vec::new();
+        mdia_body.extend_from_slice(&full_atom(b"mdhd", 0, [0; 3], &mdhd));
+        mdia_body.extend_from_slice(&full_atom(b"hdlr", 0, [0; 3], &hdlr));
+        mdia_body.extend_from_slice(&atom(b"minf", &minf_body));
+
+        let mut trak_body = Vec::new();
+        trak_body.extend_from_slice(&full_atom(b"tkhd", 0, [0, 0, 1], &tkhd));
+        trak_body.extend_from_slice(&atom(b"mdia", &mdia_body));
+        atom(b"trak", &trak_body)
+    }
+
+    fn write_isomp4_fixture(path: &Path, brand: &[u8; 4], tracks: &[Vec<u8>]) {
+        let mut ftyp_payload = Vec::new();
+        ftyp_payload.extend_from_slice(brand);
+        ftyp_payload.extend_from_slice(&0u32.to_be_bytes());
+        ftyp_payload.extend_from_slice(brand);
+
+        let mut mvhd = Vec::new();
+        mvhd.extend_from_slice(&0u32.to_be_bytes());
+        mvhd.extend_from_slice(&0u32.to_be_bytes());
+        mvhd.extend_from_slice(&1000u32.to_be_bytes());
+        mvhd.extend_from_slice(&2000u32.to_be_bytes());
+        mvhd.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // rate 1.0
+        mvhd.extend_from_slice(&0x0100u16.to_be_bytes()); // volume 1.0
+        mvhd.extend_from_slice(&[0u8; 70]);
+
+        let mut moov_body = full_atom(b"mvhd", 0, [0; 3], &mvhd);
+        for trak in tracks {
+            moov_body.extend_from_slice(trak);
+        }
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&atom(b"ftyp", &ftyp_payload));
+        raw.extend_from_slice(&atom(b"moov", &moov_body));
+        raw.extend_from_slice(&atom(b"mdat", &[0u8; 8]));
+        std::fs::write(path, raw).unwrap();
+    }
+
+    #[test]
+    fn probes_mp4_mov_and_silent_video_durations() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let mp4_path = dir.path().join("clip.mp4");
+        write_isomp4_fixture(
+            &mp4_path,
+            b"isom",
+            &[
+                build_isomp4_track(1, false, 90_000, 180_000),
+                build_isomp4_track(2, true, 44_100, 88_200),
+            ],
+        );
+        assert_eq!(
+            audio_duration(File::open(&mp4_path).unwrap(), MediaMime::VideoMp4).unwrap(),
+            2_000
+        );
+
+        let mov_path = dir.path().join("clip.mov");
+        write_isomp4_fixture(
+            &mov_path,
+            b"qt  ",
+            &[
+                build_isomp4_track(1, false, 90_000, 180_000),
+                build_isomp4_track(2, true, 44_100, 88_200),
+            ],
+        );
+        assert_eq!(
+            audio_duration(File::open(&mov_path).unwrap(), MediaMime::VideoQuicktime).unwrap(),
+            2_000
+        );
+
+        let silent_path = dir.path().join("silent.mp4");
+        write_isomp4_fixture(
+            &silent_path,
+            b"isom",
+            &[build_isomp4_track(1, false, 90_000, 180_000)],
+        );
+        assert_eq!(
+            audio_duration(File::open(&silent_path).unwrap(), MediaMime::VideoMp4).unwrap(),
+            2_000
+        );
+
+        let bad_path = dir.path().join("bad.mp4");
+        std::fs::write(&bad_path, b"not an mp4 file at all").unwrap();
+        assert!(audio_duration(File::open(&bad_path).unwrap(), MediaMime::VideoMp4).is_err());
     }
 }

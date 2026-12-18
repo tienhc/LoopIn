@@ -22,7 +22,7 @@ import { formatIpcError, normalizeIpcError, tauriApi } from "./services/tauriApi
 import { useMeetingStore } from "./store/useMeetingStore";
 import { useSettingsStore } from "./store/useSettingsStore";
 import { useStorageStore } from "./store/useStorageStore";
-import type { Bookmark, HudAction, Id, Meeting, MeetingCard } from "./types/meeting";
+import type { HudAction, Id, Meeting, MeetingCard } from "./types/meeting";
 
 type Dialog = { kind: "create"; id: Id } | { kind: "delete"; meeting: MeetingCard };
 
@@ -37,9 +37,11 @@ export function App() {
   const [retrying, setRetrying] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<"transcript" | "bookmarks">("transcript");
+  const [inspectorTab, setInspectorTab] = useState<"transcript" | "fullText">("transcript");
   const [aiToggle, setAiToggle] = useState<{ id: string; open: boolean } | null>(null);
   const [addingRecording, setAddingRecording] = useState(false);
+  const pageScrollRef = useRef<HTMLDivElement>(null);
+  const aiSectionRef = useRef<HTMLDivElement>(null);
   const recovery = useRecorder((state) => state.recovery);
   const startupError = useRecorder((state) => state.meetingId === null ? state.error : null);
   const locked = useRecorder((state) => state.status !== "idle");
@@ -208,15 +210,6 @@ export function App() {
         if (!cur || cur.card.id !== payload.card.id || payload.card.updatedAt < cur.card.updatedAt) return;
         useMeetingStore.getState().applyChange({ field: "notes_markdown", value: payload.notesMarkdown }, payload);
       }),
-      listen<Bookmark>("meeting:bookmark-updated", ({ payload }) => {
-        if (disposed) return;
-        useMeetingStore.setState(({ selected }) => {
-          if (!selected || selected.card.id !== payload.meetingId) return {};
-          const bookmarks = [...selected.bookmarks.filter((item) => item.id !== payload.id), payload]
-            .sort((a, b) => a.timestampMs - b.timestampMs || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-          return { selected: { ...selected, bookmarks } };
-        });
-      }),
     ];
 
     return () => {
@@ -281,7 +274,34 @@ export function App() {
   const aiOpen = selected
     ? (aiToggle?.id === selected.card.id ? aiToggle.open : Boolean(selected.aiSummary || selected.actionItems.length > 0))
     : false;
-  const inspectorCount = selected ? selected.transcriptSegments.length + selected.bookmarks.length : 0;
+  const inspectorCount = selected ? selected.transcriptSegments.length : 0;
+
+  function scrollToAi() {
+    requestAnimationFrame(() => {
+      aiSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  function handleAiToolbarClick() {
+    if (!selected) return;
+    if (!aiOpen) {
+      setAiToggle({ id: selected.card.id, open: true });
+      scrollToAi();
+      return;
+    }
+    const scroller = pageScrollRef.current;
+    const section = aiSectionRef.current;
+    if (scroller && section) {
+      const pr = scroller.getBoundingClientRect();
+      const sr = section.getBoundingClientRect();
+      const visibleInViewport = pr.bottom > sr.top + 48 && pr.top < sr.bottom - 48;
+      if (!visibleInViewport) {
+        scrollToAi();
+        return;
+      }
+    }
+    setAiToggle({ id: selected.card.id, open: false });
+  }
 
   return (
     <div className="app-shell" data-sidebar-collapsed={!sidebarOpen ? "true" : "false"}>
@@ -308,7 +328,7 @@ export function App() {
               <div className="topbar-actions">
                 <div className="no-print"><DriveControls meeting={selected.card} locked={locked} /></div>
                 <button type="button" className="ghost-button no-print" aria-pressed={aiOpen}
-                  onClick={() => setAiToggle({ id: selected.card.id, open: !aiOpen })}>
+                  onClick={handleAiToolbarClick}>
                   <Sparkles size={15} aria-hidden="true" />
                   <span>{t.workspace.toggleAi}</span>
                   {selected.actionItems.length > 0 && <span className="toolbar-count">{selected.actionItems.length}</span>}
@@ -324,7 +344,7 @@ export function App() {
             </header>
             {notices}
             <div className="workspace-body no-print" data-inspector-open={inspectorOpen ? "true" : "false"}>
-              <div className="page-scroll">
+              <div ref={pageScrollRef} className="page-scroll">
                 <div className="page-document">
                   <NoteEditor meeting={selected} defaultMode="visual" mediaSlot={
                     <>
@@ -344,8 +364,12 @@ export function App() {
                       />
                     </>
                   } />
-                  {aiOpen && <AiMinutesPanel meeting={selected} locked={locked}
-                    onClose={() => setAiToggle({ id: selected.card.id, open: false })} />}
+                  {aiOpen && (
+                    <div ref={aiSectionRef} className="ai-section-anchor">
+                      <AiMinutesPanel meeting={selected} locked={locked}
+                        onClose={() => setAiToggle({ id: selected.card.id, open: false })} />
+                    </div>
+                  )}
                 </div>
               </div>
               {inspectorOpen && (

@@ -38,7 +38,7 @@ export const ja = {
     "created": "作成日",
     "duration": "時間",
     "status": "保存状況",
-    "toggleInspector": "文字起こしとブックマーク",
+    "toggleInspector": "文字起こし",
     "toggleAi": "AI・アクション",
     "properties": "会議情報"
   },
@@ -51,7 +51,7 @@ export const ja = {
   "recorder": {
     "screen": "アプリのウィンドウ / 画面",
     "audio": "音声のみ (WASAPI)",
-    "importAudio": "音声を読み込む",
+    "importAudio": "音声・動画を読み込む",
     "start": "収録開始",
     "pause": "一時停止",
     "resume": "収録を再開",
@@ -165,6 +165,14 @@ export const ja = {
   },
   "transcript": {
     "title": "文字起こし",
+    "fullText": "全文",
+    "copy": "コピー",
+    "copied": "コピー済み",
+    "viewVietnamese": "ベトナム語",
+    "viewBilingual": "二言語",
+    "viewOriginal": "原文",
+    "otherRecording": "その他",
+    "jumpToRecording": "録音へ移動",
     "live": "リアルタイム文字起こし",
     "postMeeting": "収録ファイルを文字起こし",
     "processing": "文字起こし中…",

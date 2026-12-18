@@ -151,6 +151,8 @@ impl Journal {
                 };
                 let mime = match row.get::<_, String>(2)?.as_str() {
                     "video/webm" => MediaMime::VideoWebm,
+                    "video/mp4" => MediaMime::VideoMp4,
+                    "video/quicktime" => MediaMime::VideoQuicktime,
                     "audio/webm" => MediaMime::AudioWebm,
                     "audio/wav" => MediaMime::AudioWav,
                     "audio/mpeg" => MediaMime::AudioMpeg,
@@ -772,7 +774,10 @@ pub async fn import_audio_file(
         .dialog()
         .file()
         .set_parent(&window)
-        .add_filter("MP3 / WAV / WebM / M4A", &["mp3", "wav", "webm", "m4a"])
+        .add_filter(
+            "MP3 / WAV / WebM / M4A / MP4 / MOV",
+            &["mp3", "wav", "webm", "m4a", "mp4", "mov"],
+        )
         .pick_file(move |path| {
             let _ = send.send(path);
         });
@@ -782,18 +787,16 @@ pub async fn import_audio_file(
         .ok_or(ErrorKey::Cancelled)?
         .into_path()
         .map_err(|_| ErrorKey::InvalidInput)?;
-    let mime = match path
+    let ext = path
         .extension()
         .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("wav") => MediaMime::AudioWav,
-        Some("mp3") => MediaMime::AudioMpeg,
-        Some("m4a") => MediaMime::AudioMp4,
-        Some("webm") => MediaMime::AudioWebm,
-        _ => return Err(ErrorKey::UnsupportedMedia.into()),
-    };
+        .map(str::to_ascii_lowercase);
+    if !matches!(
+        ext.as_deref(),
+        Some("wav" | "mp3" | "m4a" | "webm" | "mp4" | "mov")
+    ) {
+        return Err(ErrorKey::UnsupportedMedia.into());
+    }
     let session = uuid::Uuid::new_v4().to_string();
     state.0.lock().await.imports.insert(session.clone());
     let import_session = session.clone();
@@ -804,6 +807,25 @@ pub async fn import_audio_file(
             return Err(ErrorKey::InvalidInput.into());
         }
         let mut source = disk(File::open(path))?;
+        let mime = match ext.as_deref() {
+            Some("wav") => MediaMime::AudioWav,
+            Some("mp3") => MediaMime::AudioMpeg,
+            Some("m4a") => MediaMime::AudioMp4,
+            Some("mp4") => MediaMime::VideoMp4,
+            Some("mov") => MediaMime::VideoQuicktime,
+            Some("webm") => {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    containers::webm_has_video(&mut source)
+                }))
+                .map_err(|_| ErrorKey::UnsupportedMedia)??
+                {
+                    MediaMime::VideoWebm
+                } else {
+                    MediaMime::AudioWebm
+                }
+            }
+            _ => return Err(ErrorKey::UnsupportedMedia.into()),
+        };
         let mut journal = Journal::new(
             import_session,
             input.meeting_id,
@@ -816,9 +838,14 @@ pub async fn import_audio_file(
             disk(target.sync_all())?;
             drop(target);
             let staged = disk(File::open(path))?;
-            journal.duration =
+            journal.duration = if mime == MediaMime::VideoWebm {
+                let bytes = journal.bytes;
+                std::panic::catch_unwind(|| containers::webm_video_duration(staged, bytes))
+                    .map_err(|_| ErrorKey::UnsupportedMedia)??
+            } else {
                 std::panic::catch_unwind(|| containers::audio_duration(staged, mime))
-                    .map_err(|_| ErrorKey::UnsupportedMedia)??;
+                    .map_err(|_| ErrorKey::UnsupportedMedia)??
+            };
             db.run_blocking(|db, _| {
                 checkpoint(db, &journal.session, journal.bytes, journal.duration)
             })

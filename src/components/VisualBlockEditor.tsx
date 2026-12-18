@@ -143,7 +143,6 @@ export const VisualBlockEditor = forwardRef<VisualBlockEditorHandle, {
   onImageFile: (file: File) => Promise<void> | void;
   onSeekTimestamp: (ms: number) => void;
   getTimestampText: () => string;
-  onInsertBookmarkShortcut: () => void;
   extractImageFile: (data: DataTransfer | null) => File | null;
 }>(function VisualBlockEditor(
   {
@@ -156,7 +155,6 @@ export const VisualBlockEditor = forwardRef<VisualBlockEditorHandle, {
     onImageFile,
     onSeekTimestamp,
     getTimestampText,
-    onInsertBookmarkShortcut,
     extractImageFile,
   },
   ref,
@@ -796,13 +794,6 @@ export const VisualBlockEditor = forwardRef<VisualBlockEditorHandle, {
       }}
       onDragLeave={() => setDraggingOver(false)}
       onDrop={handleDrop}
-      onKeyDown={(event) => {
-        if (isImeKey(event.nativeEvent) || composingRef.current) return;
-        if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
-          event.preventDefault();
-          if (!event.repeat) onInsertBookmarkShortcut();
-        }
-      }}
     >
       {blocks.map((block, index) => {
         const indentStyle = isListBlock(block)

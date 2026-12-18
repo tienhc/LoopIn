@@ -10,9 +10,15 @@ pub fn insert_segment(db: &Connection, segment: &TranscriptSegment) -> Result<()
         return Err(ErrorKey::InvalidInput.into());
     }
     text_len(&segment.text, 1, 16384)?;
+    let translated_text = segment
+        .translated_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    optional_text(translated_text, 16384)?;
     db.execute(
-        "INSERT INTO transcript_segments (id, meeting_id, recording_id, start_ms, end_ms, text, source, language)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        "INSERT INTO transcript_segments (id, meeting_id, recording_id, start_ms, end_ms, text, source, language, translated_text)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             segment.id,
             segment.meeting_id,
@@ -21,7 +27,8 @@ pub fn insert_segment(db: &Connection, segment: &TranscriptSegment) -> Result<()
             segment.end_ms as i64,
             segment.text,
             enum_text(segment.source),
-            enum_text(segment.language)
+            enum_text(segment.language),
+            translated_text
         ],
     )?;
     Ok(())

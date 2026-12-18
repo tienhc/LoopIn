@@ -26,7 +26,7 @@ export function MediaPlayer({ meeting, locked = false, onAddRecording }: {
   onAddRecording?: () => void;
 }) {
   const { t, language } = useTranslation();
-  const { card, media, recordings, bookmarks, transcriptSegments } = meeting;
+  const { card, media, recordings, transcriptSegments } = meeting;
   const clips = useMemo<RecordingClip[]>(() => {
     if (recordings.length > 0) return recordings;
     if (media) {
@@ -223,9 +223,7 @@ export function MediaPlayer({ meeting, locked = false, onAddRecording }: {
 
   if (!activeClip || !activeMedia) return null;
 
-  const visibleBookmarks = bookmarks.filter((bookmark) =>
-    !bookmark.recordingId || bookmark.recordingId === activeClip.id);
-  const PlayerElement = activeMedia.mime === "video/webm" ? "video" : "audio";
+  const PlayerElement = activeMedia.mime.startsWith("video/") ? "video" : "audio";
   const srcUrl = activeMedia.playbackPath
     ? (isTauri() ? convertFileSrc(activeMedia.playbackPath) : activeMedia.playbackPath)
     : undefined;
@@ -368,16 +366,6 @@ export function MediaPlayer({ meeting, locked = false, onAddRecording }: {
             <input type="range" min="0" max={Math.max(1, duration)} step="1" value={Math.min(duration, position)}
               aria-label={t.mediaPlayer.seek} aria-valuetext={formatDuration(position, language)}
               onChange={(event) => seekTo(event.currentTarget.valueAsNumber, false)} />
-            <div className="timeline-markers">
-              {visibleBookmarks.map((bookmark) => {
-                const time = formatDuration(bookmark.timestampMs, language);
-                return <button className="timeline-marker" type="button" key={bookmark.id}
-                  style={{ left: Math.max(0, Math.min(100, bookmark.timestampMs / Math.max(1, duration) * 100)) + "%" }}
-                  title={bookmark.label ? time + " · " + bookmark.label : time}
-                  aria-label={t.bookmarks.title + " · " + time + (bookmark.label ? " · " + bookmark.label : "")}
-                  onClick={() => seekTo(bookmark.timestampMs, true)} />;
-              })}
-            </div>
           </div>
         </>
       )}

@@ -38,7 +38,7 @@ export const vi = {
     "created": "Ngày tạo",
     "duration": "Thời lượng",
     "status": "Trạng thái lưu trữ",
-    "toggleInspector": "Chép lời & dấu trang",
+    "toggleInspector": "Bản chép lời",
     "toggleAi": "AI & việc cần làm",
     "properties": "Thông tin cuộc họp"
   },
@@ -51,7 +51,7 @@ export const vi = {
   "recorder": {
     "screen": "Cửa sổ ứng dụng / màn hình",
     "audio": "Chỉ âm thanh (WASAPI)",
-    "importAudio": "Nhập tệp âm thanh",
+    "importAudio": "Nhập âm thanh / video",
     "start": "Bắt đầu ghi",
     "pause": "Tạm dừng",
     "resume": "Tiếp tục ghi",
@@ -165,6 +165,14 @@ export const vi = {
   },
   "transcript": {
     "title": "Bản chép lời",
+    "fullText": "Toàn bộ",
+    "copy": "Sao chép",
+    "copied": "Đã sao chép",
+    "viewVietnamese": "Tiếng Việt",
+    "viewBilingual": "Song ngữ",
+    "viewOriginal": "Bản gốc",
+    "otherRecording": "Khác",
+    "jumpToRecording": "Chuyển đến bản ghi",
     "live": "Chép lời trực tiếp",
     "postMeeting": "Chép lời sau cuộc họp",
     "processing": "Đang chép lời…",

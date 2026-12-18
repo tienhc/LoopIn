@@ -51,12 +51,6 @@ export function PrintMinutesView({ meeting, language }: { meeting: Meeting; lang
           },
         }}>{meeting.notesMarkdown}</Markdown>
     </>}
-    {meeting.bookmarks.length > 0 && <>
-      <h2>{copy.bookmarks}</h2>
-      <ul>{meeting.bookmarks.map((item) => <li key={item.id}>
-        <time>{formatDuration(item.timestampMs, language)}</time> {item.label}
-      </li>)}</ul>
-    </>}
     {meeting.transcriptSegments.length > 0 && <>
       <h2>{copy.transcript}</h2>
       <ul>{meeting.transcriptSegments.map((item) => {
@@ -65,7 +59,8 @@ export function PrintMinutesView({ meeting, language }: { meeting: Meeting; lang
           : -1;
         return <li key={item.id}>
           <time>{idx >= 0 ? `#${idx + 1} · ` : ""}{formatDuration(item.startMs, language)}</time>{" "}
-          <span lang={item.language}>{item.text}</span>
+          <span lang={item.language === "und" ? undefined : item.language}>{item.text}</span>
+          {item.translatedText && <div className="print-translation" lang="vi">{item.translatedText}</div>}
         </li>;
       })}</ul>
     </>}

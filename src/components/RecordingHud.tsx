@@ -12,7 +12,7 @@ import { formatIpcError, normalizeIpcError, tauriApi } from "../services/tauriAp
 import { useSettingsStore } from "../store/useSettingsStore";
 import { useStorageStore } from "../store/useStorageStore";
 import type {
-  Bookmark, HudAction, HudSnapshot, IpcError, Meeting, Settings, UiLanguage, WasapiLevelEvent,
+  HudAction, HudSnapshot, IpcError, Meeting, Settings, UiLanguage, WasapiLevelEvent,
 } from "../types/meeting";
 import { NoteEditor } from "./NoteEditor";
 
@@ -160,15 +160,6 @@ export function RecordingHud() {
           if (!current || current.card.id !== payload.card.id) return current;
           if (payload.card.updatedAt < current.card.updatedAt) return current;
           return payload;
-        });
-      }),
-      register<Bookmark>("meeting:bookmark-updated", ({ payload }) => {
-        if (disposed) return;
-        setMeeting((current) => {
-          if (!current || current.card.id !== payload.meetingId) return current;
-          const bookmarks = [...current.bookmarks.filter((b) => b.id !== payload.id), payload]
-            .sort((a, b) => a.timestampMs - b.timestampMs || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-          return { ...current, bookmarks };
         });
       }),
       register<Settings>("settings:updated", ({ payload }) => {
@@ -445,7 +436,6 @@ export function RecordingHud() {
                 defaultMode="visual"
                 compact
                 clockOverride={() => liveElapsedRef.current}
-                recordingIdOverride={() => snapshotRef.current.sessionId}
                 onMeetingUpdated={setMeeting}
               />
             ) : null}
