@@ -12,9 +12,6 @@ on:
           - universal-apple-darwin
           - aarch64-apple-darwin
           - x86_64-apple-darwin
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: read
@@ -76,17 +73,24 @@ jobs:
           BUILD_TARGET: ${{ inputs.target || 'universal-apple-darwin' }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          for var in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          for var in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
             if [ -z "${!var:-}" ]; then
               unset "$var"
             fi
           done
-          npx --no-install tauri build --target "$BUILD_TARGET" --bundles app,dmg
+          EXTRA_ARGS=()
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            unset TAURI_SIGNING_PRIVATE_KEY
+            EXTRA_ARGS=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
+          fi
+          npx --no-install tauri build --target "$BUILD_TARGET" --bundles app,dmg "${EXTRA_ARGS[@]}"
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4

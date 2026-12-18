@@ -36,6 +36,7 @@ const EXACT_MODULE_ALIASES: Record<string, string> = {
 const RELATIVE_SRC_ALIASES: Record<string, string> = {
   [`${ROOT_DIR}/src/services/tauriApi`]: `${WEB_SRC}/webApi.ts`,
   [`${ROOT_DIR}/src/services/recorderService`]: `${WEB_SRC}/webRecorder.ts`,
+  [`${ROOT_DIR}/src/services/updaterService`]: `${WEB_SRC}/webUpdater.ts`,
   [`${ROOT_DIR}/src/lib/noteImages`]: `${WEB_SRC}/webNoteImages.ts`,
 };
 

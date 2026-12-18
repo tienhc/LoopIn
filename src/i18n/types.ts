@@ -304,5 +304,20 @@ export interface TranslationSchema {
     pdf: string;
     print: string;
   };
+  updater: {
+    title: string;
+    currentVersion: string;
+    check: string;
+    checking: string;
+    upToDate: string;
+    available: string;
+    install: string;
+    downloading: string;
+    downloadingProgress: string;
+    installing: string;
+    busyRecording: string;
+    noRelease: string;
+    failed: string;
+  };
   errors: Record<ErrorKey, string>;
 }

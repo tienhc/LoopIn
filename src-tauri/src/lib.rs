@@ -130,6 +130,36 @@ pub(crate) fn app_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+fn acquire_instance_lock(
+    path: &std::path::Path,
+    attempts: usize,
+    delay: std::time::Duration,
+) -> std::io::Result<std::fs::File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    let total = attempts.max(1);
+    for attempt in 0..total {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) if attempt + 1 < total => {
+                std::thread::sleep(delay);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "another LoopIn instance is running",
+                ));
+            }
+            Err(std::fs::TryLockError::Error(err)) => return Err(err),
+        }
+    }
+    unreachable!()
+}
+
 pub fn run() -> tauri::Result<()> {
     #[cfg(debug_assertions)]
     {
@@ -141,16 +171,18 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
             let directory = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&directory)?;
-            let lock = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(directory.join("loopin.lock"))?;
-            lock.try_lock()?;
+            let lock = acquire_instance_lock(
+                &directory.join("loopin.lock"),
+                20,
+                std::time::Duration::from_millis(100),
+            )?;
             app.manage(lock);
             app.manage(db::Database::open(directory)?);
             app.manage(recording::Recorder::default());
@@ -323,5 +355,109 @@ mod tests {
         assert!(include_bytes!("../icons/32x32.png").starts_with(png_sig));
         assert!(include_bytes!("../icons/128x128.png").starts_with(png_sig));
         assert!(include_bytes!("../icons/128x128@2x.png").starts_with(png_sig));
+    }
+
+    #[test]
+    fn updater_config_and_instance_lock_retry_are_valid() {
+        use base64::Engine;
+
+        let base: Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid tauri.conf.json");
+        assert_eq!(
+            base["bundle"]["createUpdaterArtifacts"].as_bool(),
+            Some(true),
+            "bundle.createUpdaterArtifacts must be enabled"
+        );
+
+        let updater = &base["plugins"]["updater"];
+        let pubkey = updater["pubkey"]
+            .as_str()
+            .expect("plugins.updater.pubkey string")
+            .to_owned();
+        assert!(
+            !pubkey.is_empty() && !pubkey.contains('<') && !pubkey.contains("placeholder"),
+            "plugins.updater.pubkey must be populated"
+        );
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&pubkey)
+            .expect("plugins.updater.pubkey must be valid base64");
+        assert!(
+            decoded.starts_with(b"untrusted comment:"),
+            "plugins.updater.pubkey must decode to a minisign public key"
+        );
+
+        let endpoints = updater["endpoints"]
+            .as_array()
+            .expect("plugins.updater.endpoints array");
+        assert!(
+            endpoints.iter().any(|entry| {
+                entry.as_str() == Some("https://github.com/tienhc/LoopIn/releases/latest/download/latest.json")
+            }),
+            "plugins.updater.endpoints must include the GitHub latest.json URL"
+        );
+        assert_eq!(
+            updater["windows"]["installMode"].as_str(),
+            Some("passive"),
+            "Windows updater installMode should be passive"
+        );
+
+        let mut merged = base;
+        let mac_overlay: Value = serde_json::from_str(include_str!("../tauri.macos.conf.json"))
+            .expect("valid tauri.macos.conf.json");
+        merge_json_patch(&mut merged, mac_overlay);
+        assert_eq!(
+            merged["bundle"]["createUpdaterArtifacts"].as_bool(),
+            Some(true),
+            "macOS config must preserve createUpdaterArtifacts"
+        );
+        assert_eq!(
+            merged["plugins"]["updater"]["pubkey"].as_str(),
+            Some(pubkey.as_str()),
+            "macOS config must preserve plugins.updater.pubkey"
+        );
+
+        let capabilities: Value = serde_json::from_str(include_str!("../capabilities/default.json"))
+            .expect("valid capabilities/default.json");
+        let perms = capabilities["permissions"]
+            .as_array()
+            .expect("permissions array");
+        for required in ["updater:default", "process:allow-restart", "core:app:allow-version"] {
+            assert!(
+                perms.iter().any(|p| p.as_str() == Some(required)),
+                "capabilities/default.json missing {required}"
+            );
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock_path = dir.path().join("loopin.lock");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open held lock");
+        held.try_lock().expect("acquire initial lock");
+
+        let err = super::acquire_instance_lock(
+            &lock_path,
+            2,
+            std::time::Duration::from_millis(10),
+        )
+        .expect_err("held lock should fail with WouldBlock");
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+
+        let release_handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(held);
+        });
+        let reacquired = super::acquire_instance_lock(
+            &lock_path,
+            10,
+            std::time::Duration::from_millis(20),
+        )
+        .expect("lock should be acquired once previous instance releases it");
+        drop(reacquired);
+        release_handle.join().expect("join releaser thread");
     }
 }

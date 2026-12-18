@@ -1,0 +1,301 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.2.0; defaults to v<version> from tauri.conf.json)
+        required: false
+        type: string
+      publish:
+        description: Publish release immediately (false keeps release as draft)
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate version and prepare draft release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          read -r PKG_VERSION CONF_VERSION CARGO_VERSION < <(node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const conf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+            const cargoText = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            const pkgSection = cargoText.split(/^\[/m).find((section) => section.startsWith("package]")) || "";
+            const match = pkgSection.match(/^version\s*=\s*"([^"]+)"/m);
+            const cargo = match ? match[1] : "";
+            console.log([pkg, conf, cargo].join(" "));
+          ')
+
+          if [ -z "$PKG_VERSION" ] || [ "$PKG_VERSION" != "$CONF_VERSION" ] || [ "$CONF_VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::Version mismatch: package.json=$PKG_VERSION, tauri.conf.json=$CONF_VERSION, Cargo.toml=$CARGO_VERSION"
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v$CONF_VERSION"
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Release tag '$TAG' must start with v followed by a semver version (e.g. v0.2.0)"
+            exit 1
+          fi
+
+          if [ "$TAG" != "v$CONF_VERSION" ]; then
+            echo "::error::Release tag '$TAG' does not match app version 'v$CONF_VERSION'"
+            exit 1
+          fi
+
+          EXISTING=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | node -e '
+            const fs = require("node:fs");
+            const tag = process.argv[1];
+            const items = JSON.parse(fs.readFileSync(0, "utf8"));
+            const found = Array.isArray(items) ? items.find((r) => r.tag_name === tag) : null;
+            if (found) {
+              console.log(`${found.id} ${found.draft ? "draft" : "published"}`);
+            }
+          ' "$TAG")
+
+          if [ -n "$EXISTING" ]; then
+            read -r RELEASE_ID RELEASE_STATE <<< "$EXISTING"
+            if [ "$RELEASE_STATE" != "draft" ]; then
+              echo "::error::Release '$TAG' already exists and is published (id=$RELEASE_ID). Bump version to create a new release."
+              exit 1
+            fi
+            echo "Reusing existing draft release $RELEASE_ID for $TAG"
+          else
+            RELEASE_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="LoopIn $TAG" \
+              -F draft=true \
+              -F generate_release_notes=true \
+              --jq '.id')
+            echo "Created draft release $RELEASE_ID for $TAG"
+          fi
+
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+
+  build-release:
+    needs: create-release
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: --target universal-apple-darwin --bundles app,dmg
+            is_macos: true
+          - platform: windows-latest
+            args: --bundles nsis,msi
+            is_macos: false
+    runs-on: ${{ matrix.platform }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check required release secrets
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY secret is required for OTA release builds. Add it in GitHub Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ -z "$GOOGLE_CLIENT_ID" ] || [ -z "$GOOGLE_CLIENT_SECRET" ]; then
+            echo "::warning::GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET secret is not set; Google sign-in will be disabled in the built installers."
+          fi
+
+      - name: Install Rust toolchain
+        env:
+          IS_MACOS: ${{ matrix.is_macos }}
+        run: |
+          rustc --version
+          rustup show active-toolchain
+          if [ "$IS_MACOS" = "true" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+            rustup target list --installed
+          fi
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run TypeScript check and Vitest
+        run: npx --no-install tsc --noEmit && npm test
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.2"
+        run: cargo test --lib
+
+      - name: Export optional Apple signing secrets
+        if: matrix.is_macos
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const keys = [
+              "APPLE_SIGNING_IDENTITY",
+              "APPLE_ID",
+              "APPLE_PASSWORD",
+              "APPLE_TEAM_ID",
+              "APPLE_CERTIFICATE",
+              "APPLE_CERTIFICATE_PASSWORD",
+            ];
+            for (const key of keys) {
+              const value = process.env[key];
+              if (value && value.length > 0) {
+                const delim = `__LOOPIN_${key}__`;
+                fs.appendFileSync(process.env.GITHUB_ENV, `${key}<<${delim}\n${value}\n${delim}\n`);
+              }
+            }
+          '
+
+      - name: Build and upload release assets
+        uses: tauri-apps/tauri-action@v1
+        env:
+          CI: "true"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MACOSX_DEPLOYMENT_TARGET: "14.2"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          tauriScript: npx --no-install tauri
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          uploadUpdaterSignatures: true
+          retryAttempts: 3
+          args: ${{ matrix.args }}
+
+  publish-release:
+    needs: [create-release, build-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify updater manifest latest.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          TAG: ${{ needs.create-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+
+          ASSET_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" | node -e '
+            const fs = require("node:fs");
+            const items = JSON.parse(fs.readFileSync(0, "utf8"));
+            const found = Array.isArray(items) ? items.find((a) => a.name === "latest.json") : null;
+            if (found) console.log(found.id);
+          ')
+
+          if [ -z "$ASSET_ID" ]; then
+            echo "::error::latest.json asset was not uploaded to draft release $RELEASE_ID"
+            exit 1
+          fi
+
+          gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" > latest.json
+
+          node -e '
+            const fs = require("node:fs");
+            const tag = process.argv[1];
+            const expectedVersion = tag.replace(/^v/, "");
+            const manifest = JSON.parse(fs.readFileSync("latest.json", "utf8"));
+            if (manifest.version !== expectedVersion) {
+              throw new Error(`latest.json version mismatch: expected ${expectedVersion}, got ${manifest.version}`);
+            }
+            const platforms = manifest.platforms || {};
+            const required = [
+              "darwin-aarch64",
+              "darwin-x86_64",
+              "windows-x86_64",
+              "windows-x86_64-nsis",
+              "windows-x86_64-msi",
+            ];
+            for (const key of required) {
+              const entry = platforms[key];
+              if (!entry || typeof entry.url !== "string" || !entry.url || typeof entry.signature !== "string" || !entry.signature) {
+                throw new Error(`latest.json missing or incomplete platform entry: ${key}`);
+              }
+            }
+            console.log("Verified latest.json platforms:", Object.keys(platforms).sort().join(", "));
+          ' "$TAG"
+
+      - name: Publish release
+        if: github.event_name == 'push' || inputs.publish == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          TAG: ${{ needs.create-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$TAG" == *-* ]]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+              -F draft=false \
+              -F prerelease=true \
+              -f make_latest=false
+          else
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+              -F draft=false \
+              -F prerelease=false \
+              -f make_latest=true
+          fi

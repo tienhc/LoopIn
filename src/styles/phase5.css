@@ -83,10 +83,25 @@
   align-items: center;
   gap: 5px;
 }
-.drive-badge progress {
+.drive-badge progress,
+.updater-progress {
   width: 4.5rem;
   height: 6px;
   accent-color: var(--accent-ink);
+}
+.updater-progress { width: 8rem; }
+.updater-banner-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.updater-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 
 .export-controls {

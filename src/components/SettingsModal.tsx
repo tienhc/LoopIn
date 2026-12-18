@@ -1,26 +1,40 @@
 import { useEffect, useRef, useState } from "react";
-import { FolderOpen, LogIn, Sparkles, X } from "lucide-react";
+import { Download, FolderOpen, LogIn, RefreshCw, Sparkles, X } from "lucide-react";
 import { AudioTestPanel } from "./AudioTestPanel";
 import { languages, useTranslation } from "../i18n";
 import { phase5 } from "../i18n/phase5";
 import { useComposition } from "../lib/useDraft";
+import { useRecorder } from "../services/recorderService";
 import { formatIpcError, normalizeIpcError, tauriApi } from "../services/tauriApi";
+import { isUpdaterSupported } from "../services/updaterService";
 import { useAuthStore } from "../store/useAuthStore";
 import { useSettingsStore } from "../store/useSettingsStore";
 import { useStorageStore } from "../store/useStorageStore";
+import { formatUpdaterStatus, useUpdaterStore } from "../store/useUpdaterStore";
 import type { AiProvider, IpcError, Settings, SettingInput, SpokenLanguage, SummaryLanguage, WhisperLanguage, WhisperProvider } from "../types/meeting";
 
 const providers = ["gemini", "groq", "openai", "custom"] as const;
 const whisperProviders = ["gemini", "groq", "openai"] as const;
 const spokenLanguages = ["vi-VN", "en-US", "ja-JP"] as const;
 
-export function SettingsModal({ onClose }: { onClose: () => void }) {
+export function SettingsModal({ onClose, busy = false }: { onClose: () => void; busy?: boolean }) {
   const { t, language } = useTranslation();
   const copy = phase5[language];
   const { settings, pending, error, save } = useSettingsStore();
   const { auth, pending: authPending, login } = useAuthStore();
   const storageInfo = useStorageStore((state) => state.info);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const updaterSupported = isUpdaterSupported();
+  const recordingBusy = useRecorder((state) => state.status !== "idle");
+  const updateBusy = busy || recordingBusy;
+  const currentVersion = useUpdaterStore((state) => state.currentVersion);
+  const updaterStatus = useUpdaterStore((state) => state.status);
+  const availableVersion = useUpdaterStore((state) => state.availableVersion);
+  const updaterProgress = useUpdaterStore((state) => state.progress);
+  const updaterErrorKey = useUpdaterStore((state) => state.errorKey);
+  const checkUpdate = useUpdaterStore((state) => state.check);
+  const installUpdate = useUpdaterStore((state) => state.install);
+  const updaterStatusText = formatUpdaterStatus(updaterStatus, availableVersion, updaterProgress, t.updater);
   const dialog = useRef<HTMLDialogElement>(null);
   const composing = useRef(false);
   useEffect(() => {
@@ -59,6 +73,52 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </div>
         <code className="storage-path-box">{storageInfo.dataDir}</code>
         {storageError && <p className="error-text" role="alert">{storageError}</p>}
+      </section>
+    )}
+    {updaterSupported && (
+      <section className="phase-panel" aria-labelledby="updater-heading">
+        <div className="phase-heading">
+          <h3 id="updater-heading" className="ai-section-title">
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>{t.updater.title}</span>
+          </h3>
+          <div className="phase-actions">
+            {updaterStatus === "available" && (
+              <button
+                type="button"
+                className="tool-button"
+                disabled={updateBusy}
+                title={updateBusy ? t.updater.busyRecording : undefined}
+                onClick={() => void installUpdate({ busy })}
+              >
+                <Download size={14} aria-hidden="true" />
+                <span>{t.updater.install}</span>
+              </button>
+            )}
+            {updaterStatus !== "downloading" && updaterStatus !== "installing" && (
+              <button
+                type="button"
+                className="tool-button"
+                disabled={updaterStatus === "checking"}
+                onClick={() => void checkUpdate()}
+              >
+                {updaterStatus === "checking" ? t.updater.checking : t.updater.check}
+              </button>
+            )}
+          </div>
+        </div>
+        {(currentVersion || updaterStatusText) && (
+          <p className="audio-test-status">
+            {[
+              currentVersion ? t.updater.currentVersion.replace("{version}", () => currentVersion) : null,
+              updaterStatusText,
+            ].filter(Boolean).join(" — ")}
+          </p>
+        )}
+        {updaterStatus === "downloading" && (
+          <progress className="updater-progress" max={100} value={updaterProgress ?? undefined} />
+        )}
+        {updaterErrorKey && <p role="alert" className="error-text">{t.updater[updaterErrorKey]}</p>}
       </section>
     )}
     {settings && <>

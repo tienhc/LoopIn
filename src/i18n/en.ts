@@ -306,6 +306,21 @@ export const en = {
     "pdf": "PDF (.pdf)",
     "print": "Print"
   },
+  "updater": {
+    "title": "App updates",
+    "currentVersion": "Current version: v{version}",
+    "check": "Check for updates",
+    "checking": "Checking for updates…",
+    "upToDate": "You are using the latest version.",
+    "available": "Version v{version} is available.",
+    "install": "Update and restart",
+    "downloading": "Downloading update…",
+    "downloadingProgress": "Downloading update… {percent}%",
+    "installing": "Installing update…",
+    "busyRecording": "Stop recording or wait for export to finish before updating.",
+    "noRelease": "No release is published on GitHub yet.",
+    "failed": "Could not check for or install the update. Please try again later."
+  },
   "errors": {
     "google_setup_required": "Google sign-in needs a Desktop OAuth client ID and secret. See the LoopIn setup instructions.",
     "invalid_input": "Some of the information entered is invalid.",

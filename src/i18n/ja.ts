@@ -306,6 +306,21 @@ export const ja = {
     "pdf": "PDF（.pdf）",
     "print": "印刷"
   },
+  "updater": {
+    "title": "アプリのアップデート",
+    "currentVersion": "現在のバージョン: v{version}",
+    "check": "アップデートを確認",
+    "checking": "アップデートを確認しています…",
+    "upToDate": "最新バージョンを使用しています。",
+    "available": "新しいバージョン v{version} が利用可能です。",
+    "install": "更新して再起動",
+    "downloading": "アップデートをダウンロード中…",
+    "downloadingProgress": "アップデートをダウンロード中… {percent}%",
+    "installing": "アップデートをインストール中…",
+    "busyRecording": "更新する前に録音を停止するか、エクスポートの完了をお待ちください。",
+    "noRelease": "GitHub に公開済みのリリースはまだありません。",
+    "failed": "アップデートの確認またはインストールに失敗しました。しばらくしてから再試行してください。"
+  },
   "errors": {
     "google_setup_required": "Google ログインには Desktop OAuth のクライアント ID とシークレットが必要です。LoopIn のセットアップ手順を参照してください。",
     "invalid_input": "入力内容に誤りがあります。",

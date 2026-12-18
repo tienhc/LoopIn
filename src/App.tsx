@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { FileText, PanelLeftOpen, PanelRight, Plus, Sparkles, X } from "lucide-react";
+import { Download, FileText, PanelLeftOpen, PanelRight, Plus, Sparkles, X } from "lucide-react";
 import { MeetingDialog } from "./components/MeetingDialog";
 import { MediaPlayer } from "./components/MediaPlayer";
 import { NoteEditor } from "./components/NoteEditor";
@@ -18,10 +18,12 @@ import { useTranslation } from "./i18n";
 import { buildHudSnapshot } from "./lib/hudSnapshot";
 import { flushDrafts } from "./lib/useDraft";
 import { recorderService, useRecorder } from "./services/recorderService";
+import { isUpdaterSupported } from "./services/updaterService";
 import { formatIpcError, normalizeIpcError, tauriApi } from "./services/tauriApi";
 import { useMeetingStore } from "./store/useMeetingStore";
 import { useSettingsStore } from "./store/useSettingsStore";
 import { useStorageStore } from "./store/useStorageStore";
+import { formatUpdaterStatus, useUpdaterStore } from "./store/useUpdaterStore";
 import type { HudAction, Id, Meeting, MeetingCard } from "./types/meeting";
 
 type Dialog = { kind: "create"; id: Id } | { kind: "delete"; meeting: MeetingCard };
@@ -46,6 +48,13 @@ export function App() {
   const startupError = useRecorder((state) => state.meetingId === null ? state.error : null);
   const locked = useRecorder((state) => state.status !== "idle");
   const liveSpeechActive = useRecorder((state) => state.speechEnabled && state.status === "recording");
+  const updaterStatus = useUpdaterStore((state) => state.status);
+  const availableVersion = useUpdaterStore((state) => state.availableVersion);
+  const updaterProgress = useUpdaterStore((state) => state.progress);
+  const dismissedVersion = useUpdaterStore((state) => state.dismissedVersion);
+  const updaterErrorKey = useUpdaterStore((state) => state.errorKey);
+  const installUpdate = useUpdaterStore((state) => state.install);
+  const dismissUpdate = useUpdaterStore((state) => state.dismiss);
   const prevLiveSpeech = useRef(false);
   const translations = useRef(t);
   translations.current = t;
@@ -55,6 +64,14 @@ export function App() {
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { if (isTauri()) void recorderService.initialize(); }, []);
   useEffect(() => { if (isTauri()) void useStorageStore.getState().load(); }, []);
+  useEffect(() => {
+    if (!isUpdaterSupported()) return;
+    const updater = useUpdaterStore.getState();
+    void updater.loadVersion();
+    if (!(import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV) {
+      void updater.check({ silent: true });
+    }
+  }, []);
   useEffect(() => { setAddingRecording(false); }, [selectedId]);
   const prevRecording = useRef<{ id: string | null; count: number }>({ id: null, count: 0 });
   useEffect(() => {
@@ -251,10 +268,51 @@ export function App() {
     }
   }
 
-  const showNotices = Boolean(startupError) || recovery.some((entry) => entry.status !== "discarded_empty" &&
+  const updaterBusy = locked || exporting;
+  const updaterSupported = isUpdaterSupported();
+  const updaterLabel = formatUpdaterStatus(updaterStatus, availableVersion, updaterProgress, t.updater);
+  const showUpdateBanner = updaterSupported
+    && Boolean(availableVersion)
+    && (updaterStatus === "available" || updaterStatus === "downloading" || updaterStatus === "installing")
+    && (updaterStatus !== "available" || dismissedVersion !== availableVersion);
+
+  const showNotices = showUpdateBanner || Boolean(startupError) || recovery.some((entry) => entry.status !== "discarded_empty" &&
     !dismissed.includes(entry.sessionId + entry.status));
   const notices = showNotices ? (
     <div className="recovery-notices no-print">
+      {showUpdateBanner && (
+        <div className="workspace-hint recorder-warning updater-banner" role="status">
+          <div className="updater-banner-main">
+            <Download size={15} aria-hidden="true" />
+            <span>{updaterLabel}</span>
+            {updaterStatus === "downloading" && (
+              <progress className="updater-progress" max={100} value={updaterProgress ?? undefined} />
+            )}
+            {updaterErrorKey && <span className="error-text">{t.updater[updaterErrorKey]}</span>}
+          </div>
+          {updaterStatus === "available" && (
+            <div className="updater-banner-actions">
+              <button
+                type="button"
+                className="tool-button"
+                disabled={updaterBusy}
+                title={updaterBusy ? t.updater.busyRecording : undefined}
+                onClick={() => void installUpdate({ busy: exporting })}
+              >
+                {t.updater.install}
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={t.common.dismiss}
+                onClick={dismissUpdate}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {startupError && <div className="workspace-hint recorder-warning" role="status">
         {formatIpcError(startupError, t, language)}
         <button type="button" className="tool-button" disabled={retrying || locked} onClick={() => void retryRecovery()}>{t.recorder.retryRecovery}</button>
@@ -423,7 +481,7 @@ export function App() {
         <MeetingDialog title={t.sidebar.deleteTitle} meetingTitle={dialog.meeting.title}
           onClose={() => setDialog(null)} onConfirm={() => deleteMeeting(dialog.meeting.id)} />
       )}
-      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsModal busy={updaterBusy} onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

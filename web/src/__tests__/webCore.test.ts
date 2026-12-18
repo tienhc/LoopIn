@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  GEMINI_MODEL_COOLDOWN_MS,
   appendAsrToken,
+  createGeminiModelPool,
   parseGeminiAsrTranscription,
   parseGeminiTimestamp,
   pickLatestGeminiModel,
+  rankGeminiModels,
+  runWithGeminiModelPool,
 } from "../webAi";
 import { downsampleTo16kInt16, encodeWav16kMono } from "../webAudio";
 import { normalizeSearch, sanitizeFolderName } from "../webNames";
@@ -74,6 +78,104 @@ describe("webAi pure helpers", () => {
     };
     expect(pickLatestGeminiModel(modelsPayload)).toBe("gemini-3.5-flash-lite");
     expect(pickLatestGeminiModel(modelsPayload, "gemini-3.5-flash-lite")).toBe("gemini-2.5-flash");
+  });
+
+  it("ranks, deduplicates snapshots, rotates on 429/503, and recovers after 60s cooldown", async () => {
+    const modelsPayload = {
+      models: [
+        { name: "models/gemini-3.5-flash-lite-001", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3.5-flash-lite-latest", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3.1-flash-lite", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-2.5-flash-04-17", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3.0-flash-preview", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-2.5-pro", supportedGenerationMethods: ["generateContent"] },
+      ],
+    };
+    expect(rankGeminiModels(modelsPayload)).toEqual([
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-2.5-flash",
+      "gemini-3.0-flash-preview",
+      "gemini-2.5-pro",
+    ]);
+
+    let nowMs = 1_000_000;
+    const sleeps: number[] = [];
+    const trace: string[] = [];
+    const pool = createGeminiModelPool();
+    pool.setModels(["m1", "m2", "m3"], nowMs);
+
+    const run = async (failCooldown: string[] = [], unavailable: string[] = [], waitForCooldown = true) =>
+      await runWithGeminiModelPool(
+        pool,
+        {
+          waitForCooldown,
+          now: () => nowMs,
+          sleep: async (ms) => {
+            sleeps.push(ms);
+            nowMs += ms;
+          },
+        },
+        async (model) => {
+          trace.push(model);
+          if (unavailable.includes(model)) {
+            return { kind: "unavailable", error: { messageKey: "provider_rejected", retryable: false, details: null } };
+          }
+          if (failCooldown.includes(model)) {
+            return { kind: "cooldown", error: { messageKey: "rate_limited", retryable: true, details: null } };
+          }
+          return { kind: "ok", value: model };
+        },
+      );
+
+    expect(await run(["m1"])).toBe("m2");
+    expect(sleeps).toEqual([]);
+
+    nowMs += 30_000;
+    expect(await run(["m1"])).toBe("m2");
+
+    nowMs += 30_000; // +60s: tries m1 again -> 429 -> m2 -> 429 -> m3
+    expect(await run(["m1", "m2"])).toBe("m3");
+    expect(sleeps).toEqual([]);
+
+    // Staggered cooldowns -> waits only for the earliest expiring model (5s), then wraps to m1.
+    pool.markCooldown("m1", nowMs, 5_000);
+    pool.markCooldown("m2", nowMs, 40_000);
+    pool.markCooldown("m3", nowMs, GEMINI_MODEL_COOLDOWN_MS);
+    expect(await run([])).toBe("m1");
+    expect(sleeps).toEqual([5_000]);
+
+    // Exhausted across all models + 1 wrap-around wait -> rejects after one 60s wait instead of looping forever.
+    pool.markCooldown("m1", nowMs, GEMINI_MODEL_COOLDOWN_MS);
+    pool.markCooldown("m2", nowMs, GEMINI_MODEL_COOLDOWN_MS);
+    pool.markCooldown("m3", nowMs, GEMINI_MODEL_COOLDOWN_MS);
+    sleeps.length = 0;
+    await expect(run(["m1", "m2", "m3"])).rejects.toMatchObject({ messageKey: "rate_limited" });
+    expect(sleeps).toEqual([GEMINI_MODEL_COOLDOWN_MS]);
+
+    // Live mode never sleeps when all active models are cooling.
+    sleeps.length = 0;
+    await expect(run([], [], false)).rejects.toMatchObject({ messageKey: "rate_limited" });
+    expect(sleeps).toEqual([]);
+
+    // 404 permanently disables m1, fatal error stops immediately.
+    nowMs += 120_000;
+    expect(await run([], ["m1"])).toBe("m2");
+    expect(pool.isBlocked("m1", nowMs + 999_000)).toBe(true);
+
+    await expect(
+      runWithGeminiModelPool(
+        pool,
+        { waitForCooldown: true, now: () => nowMs },
+        async () => ({ kind: "fatal", error: { messageKey: "reauth_required", retryable: false, details: null } }),
+      ),
+    ).rejects.toMatchObject({ messageKey: "reauth_required" });
+    expect(pool.isBlocked("m2", nowMs)).toBe(false);
+    expect(trace.slice(0, 6)).toEqual(["m1", "m2", "m2", "m1", "m2", "m3"]);
   });
 });
 

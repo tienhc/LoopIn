@@ -306,6 +306,21 @@ export const vi = {
     "pdf": "PDF (.pdf)",
     "print": "In"
   },
+  "updater": {
+    "title": "Cập nhật ứng dụng",
+    "currentVersion": "Phiên bản hiện tại: v{version}",
+    "check": "Kiểm tra cập nhật",
+    "checking": "Đang kiểm tra bản cập nhật…",
+    "upToDate": "Bạn đang dùng phiên bản mới nhất.",
+    "available": "Đã có phiên bản mới v{version}.",
+    "install": "Cập nhật và khởi động lại",
+    "downloading": "Đang tải bản cập nhật…",
+    "downloadingProgress": "Đang tải bản cập nhật… {percent}%",
+    "installing": "Đang cài đặt bản cập nhật…",
+    "busyRecording": "Hãy dừng ghi âm hoặc chờ xuất tệp xong trước khi cập nhật.",
+    "noRelease": "Chưa có bản phát hành nào trên GitHub.",
+    "failed": "Không thể kiểm tra hoặc cài đặt bản cập nhật. Vui lòng thử lại sau."
+  },
   "errors": {
     "google_setup_required": "Để đăng nhập Google, cần mã và khóa bí mật của ứng dụng OAuth Desktop. Xem hướng dẫn thiết lập LoopIn.",
     "invalid_input": "Thông tin đã nhập không hợp lệ.",
