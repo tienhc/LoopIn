@@ -1,18 +1,16 @@
 mod ai_client;
-mod cloud;
-mod db;
+use loopin_core::db;
 mod export;
 mod google_auth;
 mod google_drive;
 mod hud;
 mod images;
 mod ipc;
-mod names;
+use loopin_core::names;
 mod recording;
-mod secrets;
 
 use std::fs::OpenOptions;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 pub(crate) fn trusted_app_url(url: &tauri::Url) -> bool {
     url.username().is_empty()
@@ -184,11 +182,14 @@ pub fn run() -> tauri::Result<()> {
                 std::time::Duration::from_millis(100),
             )?;
             app.manage(lock);
-            app.manage(db::Database::open(directory)?);
+            let database = db::Database::open(directory)?;
+            let event_handle = app.handle().clone();
+            app.manage(loopin_core::services::Services::new(database.clone(), move |event, payload| {
+                let _ = event_handle.emit_to("main", event, payload);
+            }));
+            app.manage(database);
             app.manage(recording::Recorder::default());
-            app.manage(google_auth::GoogleAuth::default());
             app.manage(hud::HudState::default());
-            app.manage(ai_client::AiJobs::default());
             app.manage(export::ExportGate::default());
             let config = &app.config().app.windows[0];
             let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?

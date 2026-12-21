@@ -11,7 +11,15 @@ LoopIn is an offline-first Windows desktop meeting assistant. It records a windo
 
 Restart your terminal after installing the tools so PowerShell can find Node, npm, and Cargo. [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/)
 
-## Run locally
+## Native Iced migration preview
+
+The native Rust workspace is under `crates/loopin-core` and `crates/loopin-desktop`. Run the Iced application on Windows or macOS from the repository root with `cargo run -p loopin-desktop`. It uses the same app-local database, recordings directory, credential identifiers and single-instance lock as the current desktop app. Close the existing LoopIn instance before opening the native preview.
+
+For an isolated development preview on Windows, set `$env:LOOPIN_NATIVE_TEST_DATA = "$PWD\target\native-preview"` before running Cargo. The debug build skips Google session validation in that isolated mode.
+
+Current migration work includes shared storage and services, meeting library, Markdown editing, bookmarks, settings, Google and AI integration, media import, native audio recording and audio playback. Screen/video capture and full integrated video playback, browser-free live recognition, visual editor and release/update parity still require implementation and cross-platform acceptance. The existing installers remain the supported release path until the native app meets the PRD acceptance criteria.
+
+## Run the existing Tauri application locally
 
 From the repository root in PowerShell:
 

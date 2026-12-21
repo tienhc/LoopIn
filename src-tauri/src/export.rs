@@ -3,8 +3,6 @@ use crate::{
     ipc::*,
     names,
 };
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use serde::Deserialize;
 use std::{
     collections::HashMap,
     io::Write,
@@ -16,169 +14,7 @@ use tauri_plugin_dialog::DialogExt;
 #[derive(Default)]
 pub struct ExportGate(tokio::sync::Mutex<()>);
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Copy {
-    title: String,
-    date: String,
-    tags: String,
-    executive_summary: String,
-    key_decisions: String,
-    action_items: String,
-    assignee: String,
-    due_date: String,
-    notes: String,
-    #[allow(dead_code)]
-    bookmarks: String,
-    transcript: String,
-    recording_label: String,
-    recording_summaries: String,
-    md: String,
-    txt: String,
-    pdf: String,
-}
-
-fn plain_notes(markdown: &str) -> String {
-    let mut text = String::new();
-    for event in Parser::new_ext(
-        markdown,
-        Options::ENABLE_GFM
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_TABLES
-            | Options::ENABLE_STRIKETHROUGH,
-    ) {
-        match event {
-            Event::Text(value) | Event::Code(value) => text.push_str(&value),
-            Event::SoftBreak | Event::HardBreak => text.push('\n'),
-            Event::Start(Tag::Item) => text.push_str("- "),
-            Event::TaskListMarker(checked) => text.push_str(if checked { "[x] " } else { "[ ] " }),
-            Event::End(TagEnd::Item | TagEnd::TableRow) => text.push('\n'),
-            Event::End(TagEnd::TableCell) => text.push('\t'),
-            Event::End(TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::CodeBlock) => {
-                text.push_str("\n\n")
-            }
-            _ => {}
-        }
-    }
-    text
-}
-
-fn markdown_literal(value: &str, markdown: bool) -> String {
-    if !markdown {
-        return value.to_owned();
-    }
-    let mut escaped = String::new();
-    for ch in value.chars() {
-        if "\\`*_{}[]<>()#+-.!|&".contains(ch) {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
-}
-
-fn timestamp(ms: Ms) -> String {
-    let seconds = ms / 1000;
-    if seconds >= 3600 {
-        format!(
-            "{:02}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
-    } else {
-        format!("{:02}:{:02}", seconds / 60, seconds % 60)
-    }
-}
-
-fn render(meeting: &Meeting, copy: &Copy, markdown: bool) -> String {
-    let literal = |value: &str| markdown_literal(value, markdown);
-    let heading = if markdown { "## " } else { "" };
-    let title = literal(&meeting.card.title);
-    let prefix = if markdown { "# " } else { "" };
-    let mut out = format!(
-        "{prefix}{title}\n\n{}: {}\n{}: {}\n\n",
-        copy.date,
-        names::meeting_date(meeting.card.created_at),
-        copy.tags,
-        literal(&meeting.card.tags.join(", "))
-    );
-    if let Some(summary) = &meeting.ai_summary {
-        out.push_str(&format!(
-            "{heading}{}\n\n{}\n\n{heading}{}\n\n",
-            copy.executive_summary,
-            literal(&summary.executive_summary),
-            copy.key_decisions
-        ));
-        for decision in &summary.key_decisions {
-            out.push_str(&format!("- {}\n", literal(decision)));
-        }
-        if !summary.recording_summaries.is_empty() {
-            out.push_str(&format!("\n{heading}{}\n\n", copy.recording_summaries));
-            for item in &summary.recording_summaries {
-                let index = meeting
-                    .recordings
-                    .iter()
-                    .position(|rec| rec.id == item.recording_id)
-                    .map(|idx| idx + 1);
-                if let Some(num) = index {
-                    let label = copy.recording_label.replace("{n}", &num.to_string());
-                    out.push_str(&format!("- **{}**: {}\n", literal(&label), literal(&item.summary)));
-                } else {
-                    out.push_str(&format!("- {}\n", literal(&item.summary)));
-                }
-            }
-        }
-        out.push('\n');
-    }
-    out.push_str(&format!("{heading}{}\n\n", copy.action_items));
-    for item in &meeting.action_items {
-        let marker = if item.completed { 'x' } else { ' ' };
-        out.push_str(&format!("- [{marker}] {}", literal(&item.text)));
-        if let Some(assignee) = &item.assignee {
-            out.push_str(&format!(" · {}: {}", copy.assignee, literal(assignee)));
-        }
-        if let Some(due_date) = &item.due_date {
-            out.push_str(&format!(" · {}: {due_date}", copy.due_date));
-        }
-        out.push('\n');
-    }
-    let notes = if markdown {
-        meeting.notes_markdown.clone()
-    } else {
-        plain_notes(&meeting.notes_markdown)
-    };
-    out.push_str(&format!("\n{heading}{}\n\n{}\n", copy.notes, notes));
-    out.push_str(&format!("\n{heading}{}\n\n", copy.transcript));
-    let show_recording = meeting.recordings.len() > 1;
-    let mut current_recording: Option<&str> = None;
-    for segment in &meeting.transcript_segments {
-        if show_recording && segment.recording_id.as_deref() != current_recording {
-            current_recording = segment.recording_id.as_deref();
-            if let Some(idx) = current_recording
-                .and_then(|rid| meeting.recordings.iter().position(|rec| rec.id == rid))
-            {
-                let label = copy.recording_label.replace("{n}", &(idx + 1).to_string());
-                out.push_str(&format!("### {}\n\n", literal(&label)));
-            }
-        }
-        out.push_str(&format!(
-            "[{}] {}\n",
-            timestamp(segment.start_ms),
-            literal(&segment.text)
-        ));
-        if let Some(vi) = segment
-            .translated_text
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            out.push_str(&format!("{}\n", literal(vi)));
-        }
-        out.push('\n');
-    }
-    out
-}
+use loopin_core::export::{Copy, render};
 
 #[cfg(windows)]
 async fn print_pdf(window: &WebviewWindow, path: PathBuf) -> Result<()> {
@@ -268,7 +104,7 @@ pub async fn export_meeting_file(
     }
     let locale = db::validation::enum_text(settings.ui_language);
     let copies: HashMap<String, Copy> =
-        serde_json::from_str(include_str!("../../src/i18n/minutes.json"))
+        serde_json::from_str(include_str!("../../crates/loopin-core/src/i18n/minutes.json"))
             .map_err(|_| ErrorKey::Internal)?;
     let copy = &copies[&locale];
     let (extension, filter) = match input.format {
@@ -425,7 +261,7 @@ mod tests {
             })
             .collect();
         let copy: HashMap<String, Copy> =
-            serde_json::from_str(include_str!("../../src/i18n/minutes.json")).unwrap();
+            serde_json::from_str(include_str!("../../crates/loopin-core/src/i18n/minutes.json")).unwrap();
         let path = directory.path().join(format!("minutes.{extension}"));
         std::fs::write(&path, render(&meeting, &copy["vi"], markdown).as_bytes()).unwrap();
         let output = std::fs::read_to_string(path).unwrap();
