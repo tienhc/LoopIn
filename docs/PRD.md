@@ -1,58 +1,69 @@
 # LoopIn — Product Requirements Document (PRD)
 
 ## 1. Product Overview
-A super-lightweight, fast, offline-first Windows Desktop Meeting Assistant built with **Tauri v2 (Rust + React/TypeScript)** and packaged as a standalone Windows `.exe` installer (NSIS & MSI). Users can record meetings (specific application window or native WASAPI audio), take Markdown notes linked to timestamps, transcribe speech to text, generate multilingual AI summaries, and sign in with their own Google account to sync data to their personal Google Drive.
+A lightweight, fast, offline-first desktop meeting assistant for Windows and macOS. The target application uses **Rust and Iced 0.14.x** with a native UI, packaged as Windows NSIS/MSI installers and macOS `.app`/`.dmg` bundles. Users can record meetings (selected application windows, displays or audio), take Markdown notes linked to timestamps, transcribe speech to text, generate multilingual AI summaries, and optionally sync data to their personal Google Drive.
+
+The existing Tauri v2/React application is the migration baseline. The native release must preserve its supported features, data and update compatibility before replacing it.
 
 ## 2. Tech Stack & Constraints
-- **Framework:** Tauri v2 (`@tauri-apps/api`, `@tauri-apps/cli`, `tauri-plugin-opener`, `tauri-plugin-dialog`, `tauri-plugin-fs`). Use Tauri v2 `capabilities/default.json` only (zero Tauri v1 APIs).
-- **Frontend:** Vite + React 18 + TypeScript (strict mode) + Tailwind CSS + `lucide-react` + Zustand.
-- **Database:** Embedded SQLite in Rust via `rusqlite` (`bundled` feature) stored in `app_local_data_dir()`.
-- **Media Files:** Streamed in chunks directly to `app_local_data_dir()/recordings/` so multi-hour recordings consume minimal RAM.
-- **Secret Storage:** Rust `keyring` crate (Windows Credential Manager) for Google OAuth tokens and user BYOK API keys. **Zero hardcoded AI/Whisper keys in binary or source.**
-- **Themes:** Dark & Light mode persisted in SQLite.
+- **Native UI.** Rust and Iced 0.14.x, using the Elm Architecture, reusable widgets, native windowing, `Task` and `Subscription`. Use a renderer configuration that meets measured CPU, memory, GPU and playback needs. The target UI has no WebView dependency.
+- **Application core.** Reuse the Rust services from the existing application through typed Rust interfaces. Keep meeting data, recording, account management, networking and AI services independent of the GUI. Use Tokio and bounded worker queues for disk/network I/O, media processing and progress events.
+- **Database.** Embedded SQLite via `rusqlite` (`bundled` feature). Preserve the existing database and schema, migrations and settings, including theme and language. Keep app identity `com.loopin.app` and the existing per-user app-local directory on Windows and macOS so an update opens the user's existing meetings.
+- **Media files.** Stream bounded chunks to the existing `recordings/` directory below the app-local data path. Preserve `images/`, referenced attachments and supported stored media formats. Long recordings must remain disk-backed and crash-recoverable.
+- **Secret storage.** Rust `keyring` uses Windows Credential Manager and macOS Keychain for Google OAuth tokens and BYOK API keys. Preserve existing service and account identifiers. User AI/Whisper keys must never be embedded in binaries, written to SQLite or logged.
+- **Native integrations.** Use `cpal`, native capture APIs, and platform-appropriate media encoding/decoding, dialogs, file viewer, default browser and print/export facilities. Evaluate and pin dependencies for both OS targets before committing to a native backend.
+- **Themes.** Light and dark modes, reusable Iced styles, consistent spacing and typography, persisted in SQLite.
 
 ## 3. Multilingual & Typography Requirements (`vi` / `en` / `ja`)
-- **Supported UI Languages:** Vietnamese (`vi`), English (`en`), Japanese (`ja`).
-- **Auto-Detection:** Detect OS locale on first launch; fallback to `vi`; persist user selection in SQLite.
-- **Zero Hardcoded Strings:** All UI text, banners, toasts, templates, and OAuth HTML callback pages must be localized across `vi`, `en`, and `ja`.
-- **Fonts:** Cross-script font stack (`"Inter", "Segoe UI", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif`) for crisp Vietnamese diacritics and Japanese Kanji/Kana in UI and printed PDFs.
-- **IME Safety:** Note editor, title inputs, bookmarks, and search bars must properly guard IME composition (`compositionstart` / `compositionend` / `e.nativeEvent.isComposing`) so Vietnamese Telex/VNI and Japanese Kanji conversion never trigger unintended shortcuts or duplicate characters.
+- **Supported UI languages.** Vietnamese (`vi`), English (`en`), Japanese (`ja`). Detect OS locale on first launch, fall back to `vi` and persist the selection in SQLite. Spoken, transcription and summary language settings remain independent.
+- **Zero hardcoded strings.** Use typed Rust locale resources for all UI text, accessibility labels, banners, toasts, templates and OAuth callback HTML. Services expose stable message keys and safe parameters.
+- **Fonts.** Load licensed local fonts that cover Vietnamese, English and Japanese, using appropriate available families such as Inter, Segoe UI, Noto Sans JP, Yu Gothic UI or Meiryo. Validate glyph coverage, fallback, line layout and font embedding in exported PDFs.
+- **IME safety.** Use Iced native text input/editor widgets and `InputMethod` events with preedit and commit handling. Note, title, bookmark and search inputs must respect composition before shortcuts, submit or autosave. Test Vietnamese Telex/VNI and Japanese Kanji/Kana conversion using actual OS input methods on both platforms.
 
 ## 4. Core Features
 ### 4.1 Recording Engine (3 Modes)
-1. **App Window / Screen + Audio:**
-   - WebView2 media & display-capture permissions enabled in Rust setup.
-   - Call `navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: "window", frameRate: 30 }, audio: true })` (with `systemAudio: "include"`, `selfBrowserSurface: "exclude"` where supported) to default to open application windows while still allowing Tab or Entire Screen.
-   - Route video through an offscreen `<canvas>` compositor (1280x720, aspect-ratio preserved with letterboxing, driven by a timer loop rather than `requestAnimationFrame` so unfocused/minimized windows do not stall frame capture) feeding `canvas.captureStream(30)` into `MediaRecorder` (`video/webm;codecs=vp8,opus`, fallback `video/webm`).
-   - **Mid-Meeting Switch App Window:** Swap captured window without stopping or splitting the recording.
-   - **Audio Mixing:** Merge display/system audio + microphone via `Web Audio API` (`AudioContext` + `GainNode` per source + `AnalyserNode` + `MediaStreamAudioDestinationNode`) with independent Mic/System mute & volume controls.
-   - **Edge Cases:** If `displayStream.getAudioTracks().length === 0`, continue recording video + mic and show a dismissible localized hint banner. On `videoTrack.onended` (app closed / user clicked Stop Sharing), cleanly fall back to audio-only or pause with a localized toast and "Re-select Window" action.
-2. **Audio-Only Native Capture (Windows WASAPI):**
-   - Rust `cpal` module capturing Windows WASAPI loopback (system audio) + default microphone mixed cleanly to a local `.wav` file on disk.
-3. **Import Existing Audio:**
-   - Import `.mp3`, `.wav`, `.webm`, `.m4a` via Tauri file dialog, copy into local recordings folder, and attach to a meeting.
-4. **Crash-Safe Saving & Live UI:**
-   - Flush `MediaRecorder` chunks every 5 seconds via Rust IPC `append_recording_chunk`.
-   - Collapsible live video preview, live audio level meter / waveform, Pause/Resume, and active source badge.
+1. **App window / screen + audio.**
+   - Use Windows Graphics Capture and macOS ScreenCaptureKit through native platform backends, with OS permission prompts and supported window/display selection. Support window and whole-display recording. Preserve available browser-tab selection where the platform or capture-source integration supports it.
+   - Native capture and encoding workers target 1280x720 at 30 FPS, preserving aspect ratio with letterboxing. Frame capture and recording remain independent of Iced's rendering loop so minimized or unfocused UI windows do not stall recordings. Validate encoders, container finalization and existing WebM VP8/Opus compatibility before choosing additional output formats.
+   - Switch the captured window mid-meeting while maintaining a single recording timeline and stable output format.
+   - Mix system/display audio and microphone in Rust, with independent mute, gain and level meters. Synchronize audio/video timestamps across capture and source changes.
+   - If system audio is unavailable, continue video and microphone recording and show a dismissible localized hint. If the capture source closes or permission is lost, recover to audio-only or pause with a localized reselect-window action.
+2. **Audio-only native capture.** Preserve Rust `cpal` microphone capture and Windows WASAPI loopback, with platform-supported system audio capture on macOS. Mix audio to a local `.wav` file and maintain independently controlled levels.
+3. **Import existing media.** Use the native file dialog to import `.mp3`, `.wav`, `.webm`, `.m4a` and already-supported video formats such as `.mp4` and `.mov`. Validate and copy files into the existing recordings directory before attaching them to meetings.
+4. **Crash-safe saving and live UI.**
+   - Stream recording data directly to disk with bounded buffers and durable progress at least every five seconds. Keep partial recordings recoverable and drain final data before committing on stop.
+   - Provide a collapsible live video preview, audio level meter, waveform, Pause/Resume and active source badge. Use Iced messages and subscriptions for progress and preview updates without blocking user input.
 
 ### 4.2 Multilingual Speech-to-Text (Dual Mode)
-- **Live Free Transcription:** `Web Speech API` (`SpeechRecognition`) with an independent **Spoken Language selector** (`vi-VN`, `en-US`, `ja-JP`), streaming timestamped segments into the transcript panel (with graceful localized fallback banner if WebView2 lacks SpeechRecognition).
-- **Post-Meeting High-Accuracy Transcription (BYOK):** User-provided **Groq API Key** (`whisper-large-v3-turbo`) or **OpenAI API Key** (`whisper-1`) stored in `keyring`. Language selector: `auto`, `vi`, `en`, `ja`. Uploaded via Rust `reqwest` multipart.
+- **Live free transcription.** Replace the browser's Web Speech API with a native speech-recognition service abstraction. Evaluate platform recognition and local/offline models for Vietnamese, English and Japanese without introducing an unrequested paid dependency. The independent spoken-language selector (`vi-VN`, `en-US`, `ja-JP`) and timestamped streaming transcript remain available where the recognition backend supports them. Show a localized fallback when live recognition is unavailable and retain post-meeting transcription.
+- **Post-meeting high-accuracy transcription (BYOK).** Preserve existing Groq (`whisper-large-v3-turbo`), OpenAI (`whisper-1`) and supported Gemini transcription paths and provider settings. Store user keys in `keyring` and perform uploads through Rust `reqwest`. Retain the independent `auto`, `vi`, `en`, `ja` language selector and localized progress/errors.
 
 ### 4.3 Notes, Timestamps, Templates & Media Playback
-- **Split-Pane Workspace:** Left/Center Markdown Editor (live preview toggle, checklists, headings, bold/italic, auto-save to SQLite); Right panel for Live Transcript & Bookmarks.
-- **Timestamp Linking:** `Ctrl+T` (or toolbar button) inserts `[MM:SS]` (or `[HH:MM:SS]` past 1 hour). Clicking any timestamp in notes, transcripts, or bookmarks seeks the media player to that exact second.
-- **Quick Bookmark:** `Ctrl+B` flags key decisions/action items with automatic timestamp and optional label.
-- **Localized Templates (`vi` / `en` / `ja`):** Daily Standup, Client Meeting, 1-on-1, Project Review.
-- **Smart Media Player:** Playback via Tauri `convertFileSrc` (scoped asset protocol), speed controls (`1x`, `1.25x`, `1.5x`, `2x`), skip `-10s`/`+10s`, waveform scrubber.
-- **Global Unicode Search:** Instant SQLite search across Vietnamese, English, and Japanese titles, tags, notes, and transcripts.
+- **Split-pane workspace.** Preserve the current meeting sidebar, Markdown note editor (preview toggle, checklists, headings, bold/italic and SQLite autosave), live transcript and bookmark panel using Iced widgets. Preserve existing note content and attachments.
+- **Timestamp linking.** `Ctrl+T` (with the appropriate macOS equivalent or toolbar button) inserts `[MM:SS]` or `[HH:MM:SS]` past one hour. Clicking a timestamp in notes, transcripts or bookmarks seeks the media to that exact second.
+- **Quick bookmark.** `Ctrl+B` with the existing native shortcut equivalent flags key decisions/action items with an automatic timestamp and optional label. Guard both shortcuts against IME composition.
+- **Localized templates.** Daily Standup, Client Meeting, 1-on-1 and Project Review in `vi`, `en` and `ja`.
+- **Smart media player.** Decode and play validated local recordings through a native media backend integrated into Iced. Support existing audio/video formats and multi-recording meetings, play/pause, speed (`1x`, `1.25x`, `1.5x`, `2x`), skip `-10s`/`+10s` and waveform seeking. Opening local storage uses Explorer on Windows and Finder on macOS, including the package-like `com.loopin.app` directory.
+- **Global Unicode search.** Instant SQLite search across Vietnamese, English and Japanese titles, tags, notes and transcripts.
 
 ### 4.4 Google Desktop OAuth 2.0 (Loopback + PKCE) & Drive Sync
-- **Credentials:** `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` loaded via compile-time `option_env!` with `.env` dev fallback.
-- **Scope:** `openid email profile https://www.googleapis.com/auth/drive.file`.
-- **Flow (Rust):** PKCE (`code_verifier`, `S256` `code_challenge`) + `state`, ephemeral `tokio::net::TcpListener` on `127.0.0.1:0`, open external system browser via `tauri-plugin-opener` with `hl=<lang>`, handle `/callback`, return localized HTML success/error page (`vi`/`en`/`ja`), exchange code via `reqwest`, store tokens in `keyring`, auto-refresh silently when expired.
-- **Drive Sync:** Auto-create `LoopIn_Data` root folder; per-meeting subfolder `<YYYY-MM-DD>_<SanitizedTitle>_<ShortId>` containing `meeting.json` + recording file uploaded via Drive v3 **Resumable Upload API** emitting progress events. Status badges: `Local Only`, `Syncing...`, `Synced to Drive`, `Sync Error`. Support "Sync Now" and "Pull/Restore from Drive".
+- **Credentials.** `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` use compile-time `option_env!` with a development-only `.env` fallback.
+- **Scope.** Request `openid email profile` and the Drive/Gemini scopes required by the existing features. Preserve existing account and consent compatibility during the UI migration. Validate a separate scope change before altering the Google authorization contract.
+- **Flow (Rust).** Use PKCE (`code_verifier`, `S256` `code_challenge`) and `state`, an ephemeral `tokio::net::TcpListener` on `127.0.0.1:0`, and a native default-browser opener with `hl=<lang>`. Validate `/callback`, return localized HTML success/error pages (`vi`/`en`/`ja`), exchange the code via `reqwest` and store credentials in `keyring`. Refresh expired access tokens silently and handle revoked credentials with a localized sign-in action.
+- **Desktop login session.** Preserve the 30-day sliding inactivity window. Check the local expiry and validate stored credentials when entering the app, update the last-use timestamp during use, retain cached sign-in during transient offline failures and clear the local session after 30 inactive days. Provider-enforced expiry, account revocation and explicit logout may end a session earlier.
+- **Drive sync.** Auto-create `LoopIn_Data` and per-meeting subfolders `<YYYY-MM-DD>_<SanitizedTitle>_<ShortId>` containing `meeting.json` and recording files. Continue using the Drive v3 resumable upload API with progress events. Retain existing Drive IDs, target-folder selection, account bindings and status badges (`Local Only`, `Syncing...`, `Synced to Drive`, `Sync Error`). Support Sync Now and Pull/Restore from Drive.
 
 ### 4.5 AI Summary (BYOK) & Export
-- **AI Summary:** Configurable OpenAI-compatible endpoint (OpenAI / Groq / Gemini OpenAI-compat) with BYOK key in `keyring`. Selectable output language: `Match UI`, `Tiếng Việt`, `English`, `日本語`. Generates Executive Summary, Key Decisions, and interactive Action Items (Assignee, Due Date, Completed toggle).
-- **Export:** `.md`, `.txt`, and print-ready PDF (`window.print()` with `@media print` CSS and proper Vietnamese/Japanese fonts) via Tauri Save Dialog.
+- **AI summary.** Preserve configurable OpenAI-compatible endpoints (OpenAI, Groq and Gemini), existing provider selection and supported Google AI access, with user BYOK keys in `keyring`. Selectable output language (`Match UI`, `Tiếng Việt`, `English`, `日本語`). Generate executive summaries, key decisions and interactive action items (assignee, due date, completed toggle).
+- **Export.** Export `.md`, `.txt` and print-ready PDF through a native save dialog. Use a native PDF layout/generation approach with Unicode fonts, readable pagination, selectable text and appropriate margins. Preserve Vietnamese/Japanese rendering and print/export behavior across Windows and macOS.
+
+## 5. Migration and Release Acceptance
+
+1. Establish the native Cargo workspace, Iced application shell, reusable theme, locale resources and independent core service interfaces. Keep existing Tauri/React entry points operational during this stage.
+2. Migrate the meeting library, search, settings, notes, timestamps and bookmarks. Reuse database migrations and validate existing user data with representative persisted meetings and attachments.
+3. Integrate native screen and audio recording, media import, playback, preview, waveform, live speech recognition and PDF export. Validate disk streaming, capture permission/cancellation, source switching, long-running recording and crash recovery on Windows and macOS.
+4. Connect existing Google sign-in, session refresh, Drive sync/restore and AI services to Iced tasks/subscriptions. Verify preserved credential storage and account bindings, offline use, progress/error states and retry behavior.
+5. Validate native desktop UI in all three languages, including IME on real systems, keyboard navigation, light/dark themes and platform-specific window/file dialogs. Compare startup time, idle memory, recording CPU and sustained responsiveness with the current application.
+6. Produce signed/update-compatible Windows NSIS/MSI installers and macOS `.app`/`.dmg` bundles using validated native packaging tooling. Preserve app identity, existing data locations, credentials and supported update behavior. Test install, upgrade and rollback on representative machines before replacing the current release.
+
+Complete the migration only after feature parity and data compatibility are demonstrated, native builds and tests pass, and release packaging is verified on both platforms. Retire the legacy Tauri/React implementation after the native application meets these acceptance conditions.

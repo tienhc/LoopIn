@@ -4,7 +4,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { CloudDownload, LogIn, LogOut, UserRound } from "lucide-react";
 import { useTranslation } from "../i18n";
 import { phase5 } from "../i18n/phase5";
-import { formatIpcError } from "../services/tauriApi";
+import { formatIpcError, normalizeIpcError, tauriApi } from "../services/tauriApi";
 import { applySyncStatus, useAuthStore } from "../store/useAuthStore";
 import type { LoopInEvents } from "../types/meeting";
 
@@ -15,6 +15,30 @@ export function GoogleAuthButton({ locked }: { locked: boolean }) {
   useEffect(() => {
     if (!isTauri()) return;
     let disposed = false;
+    let checkingSession = false;
+    let lastCheck = Date.now();
+    const checkSession = async (force = false) => {
+      const before = useAuthStore.getState();
+      if (disposed || checkingSession || before.pending || before.auth?.status !== "signed_in") return;
+      if (!force && Date.now() - lastCheck < 60_000) return;
+      lastCheck = Date.now();
+      checkingSession = true;
+      try {
+        const auth = await tauriApi.googleAuthState();
+        if (!disposed && useAuthStore.getState().auth === before.auth) {
+          useAuthStore.setState({ auth, ...(auth.status === "signed_in" ? {} : { targetFolder: null }) });
+        }
+      } catch (error) {
+        if (!disposed && useAuthStore.getState().auth === before.auth) {
+          useAuthStore.setState({ error: normalizeIpcError(error) });
+        }
+      } finally {
+        checkingSession = false;
+      }
+    };
+    const onFocus = () => { void checkSession(true); };
+    const onActivity = () => { void checkSession(); };
+    const onOnline = () => { if (document.hasFocus()) onFocus(); };
     const listeners = [
       listen<LoopInEvents["auth:state-changed"]>("auth:state-changed", ({ payload }) => {
         if (!disposed) {
@@ -35,8 +59,16 @@ export function GoogleAuthButton({ locked }: { locked: boolean }) {
     void Promise.allSettled(listeners).then(() => {
       if (!disposed) void useAuthStore.getState().load();
     });
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("pointerdown", onActivity);
+    window.addEventListener("keydown", onActivity);
     return () => {
       disposed = true;
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("pointerdown", onActivity);
+      window.removeEventListener("keydown", onActivity);
       for (const listener of listeners) void listener.then((stop) => stop(), () => {});
     };
   }, []);

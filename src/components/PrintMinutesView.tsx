@@ -1,6 +1,6 @@
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import headings from "../i18n/minutes.json";
+import headings from "../../crates/loopin-core/src/i18n/minutes.json";
 import { formatDuration } from "../lib/format";
 import { LOCAL_IMAGE_URL_PATTERN, resolveLocalImageSrc } from "../lib/noteImages";
 import { useStorageStore } from "../store/useStorageStore";

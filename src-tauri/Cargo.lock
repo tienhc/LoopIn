@@ -2221,7 +2221,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loopin"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2230,6 +2230,7 @@ dependencies = [
  "hound",
  "httparse",
  "keyring",
+ "loopin-core",
  "pulldown-cmark",
  "rand 0.9.5",
  "reqwest 0.12.28",
@@ -2257,6 +2258,39 @@ dependencies = [
  "uuid",
  "webview2-com",
  "windows-core",
+]
+
+[[package]]
+name = "loopin-core"
+version = "0.2.1"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "cpal",
+ "dirs",
+ "hound",
+ "httparse",
+ "keyring",
+ "open",
+ "pulldown-cmark",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "rtrb",
+ "rubato",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "symphonia",
+ "sys-locale",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
+ "uuid",
 ]
 
 [[package]]
