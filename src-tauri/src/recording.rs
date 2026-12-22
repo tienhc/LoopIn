@@ -353,10 +353,10 @@ pub async fn import_audio_file(
     check_window(&window)?;
     id(&input.meeting_id)?;
     let (send, receive) = tokio::sync::oneshot::channel();
-    window
-        .dialog()
-        .file()
-        .set_parent(&window)
+    let dialog = window.dialog().file();
+    #[cfg(desktop)]
+    let dialog = dialog.set_parent(&window);
+    dialog
         .add_filter(
             "MP3 / WAV / WebM / M4A / MP4 / MOV",
             &["mp3", "wav", "webm", "m4a", "mp4", "mov"],

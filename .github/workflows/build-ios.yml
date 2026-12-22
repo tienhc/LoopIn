@@ -1,0 +1,110 @@
+name: Build LoopIn for iOS (development)
+
+on:
+  push:
+    branches:
+      - codex/ios-development
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build unsigned IPA for development or signed IPA for TestFlight
+        required: true
+        type: choice
+        default: unsigned
+        options:
+          - unsigned
+          - testflight
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      VITE_LOOPIN_PLATFORM: ios
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Prepare iOS toolchain
+        run: |
+          xcodebuild -version
+          rustup show active-toolchain
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          command -v pod >/dev/null || brew install cocoapods
+
+      - name: Install and check frontend
+        run: |
+          npm ci
+          npx --no-install tsc --noEmit
+
+      - name: Configure App Store Connect signing
+        if: inputs.mode == 'testflight'
+        env:
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in APPLE_DEVELOPMENT_TEAM APPLE_API_ISSUER APPLE_API_KEY APPLE_API_PRIVATE_KEY; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing GitHub Actions secret $name"
+              exit 1
+            fi
+          done
+          key_dir="$HOME/.appstoreconnect/private_keys"
+          mkdir -p "$key_dir"
+          chmod 700 "$key_dir"
+          key_path="$key_dir/AuthKey_${APPLE_API_KEY}.p8"
+          printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$key_path"
+          chmod 600 "$key_path"
+          printf '%s\n' "APPLE_API_KEY_PATH=$key_path" \
+            "APPLE_DEVELOPMENT_TEAM=$APPLE_DEVELOPMENT_TEAM" \
+            "APPLE_API_ISSUER=$APPLE_API_ISSUER" \
+            "APPLE_API_KEY=$APPLE_API_KEY" >> "$GITHUB_ENV"
+
+      - name: Initialize iOS project and app icons
+        run: |
+          if [ ! -d src-tauri/gen/apple ]; then
+            npm run tauri -- ios init --ci
+          fi
+          npm run tauri -- icon web/public/icon-512.png --ios-color '#ffffff'
+
+      - name: Build unsigned development IPA
+        if: github.event_name == 'push' || inputs.mode == 'unsigned'
+        run: npm run tauri -- ios build --ci --target aarch64 --no-sign
+
+      - name: Build signed TestFlight IPA
+        if: inputs.mode == 'testflight'
+        run: |
+          config=$(printf '{"bundle":{"iOS":{"bundleVersion":"%s.%s"}}}' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT")
+          npm run tauri -- ios build --ci --target aarch64 --export-method app-store-connect --config "$config"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoopIn-iOS-${{ inputs.mode || 'unsigned' }}
+          path: src-tauri/gen/apple/build/arm64/*.ipa
+          if-no-files-found: error
+
+      - name: Upload signed IPA to App Store Connect
+        if: inputs.mode == 'testflight'
+        run: |
+          set -euo pipefail
+          ipa=$(find src-tauri/gen/apple/build/arm64 -name '*.ipa' -type f -print -quit)
+          test -n "$ipa"
+          xcrun altool --upload-app --type ios --file "$ipa" \
+            --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+
+      - name: Remove temporary App Store Connect key
+        if: always() && inputs.mode == 'testflight'
+        run: |
+          if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+            rm -f -- "$APPLE_API_KEY_PATH"
+          fi

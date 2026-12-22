@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "LoopIn"
+      }
+    ],
+    "security": {
+      "capabilities": ["ios"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": false,
+    "targets": "all",
+    "icon": ["icons/128x128@2x.png"],
+    "iOS": {
+      "minimumSystemVersion": "17.0"
+    }
+  },
+  "plugins": {
+    "updater": null
+  }
+}

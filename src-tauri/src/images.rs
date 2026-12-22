@@ -38,10 +38,10 @@ pub async fn pick_note_image(
 ) -> Result<SavedImage> {
     check_editor_window(&window)?;
     let (send, receive) = tokio::sync::oneshot::channel();
-    window
-        .dialog()
-        .file()
-        .set_parent(&window)
+    let dialog = window.dialog().file();
+    #[cfg(desktop)]
+    let dialog = dialog.set_parent(&window);
+    dialog
         .add_filter("PNG / JPEG / WebP / GIF", &["png", "jpg", "jpeg", "webp", "gif"])
         .pick_file(move |path| {
             let _ = send.send(path);

@@ -7,6 +7,7 @@ import { useState } from "react";
 import { useTranslation } from "../i18n";
 import { formatDuration } from "../lib/format";
 import { buildHudSnapshot } from "../lib/hudSnapshot";
+import { isIosBuild } from "../lib/platform";
 import { recorderService, useRecorder, type CaptureMode } from "../services/recorderService";
 import { formatIpcError, formatLiveSpeechError, tauriApi } from "../services/tauriApi";
 import { useAuthStore } from "../store/useAuthStore";
@@ -109,7 +110,7 @@ export function RecorderBar({ meeting, onClose }: { meeting: Meeting; onClose?: 
           {source && !source.ended && <span className="source-badge" title={t.recorder.activeSource + " · " + source.label}>
             <Monitor size={13} aria-hidden="true" />{surface}{source.label ? " · " + source.label : ""}
           </span>}
-          {isTauri() && (mode === "screen" || mode === "wasapi") && (
+          {isTauri() && !isIosBuild && (mode === "screen" || mode === "wasapi") && (
             <button type="button" className="icon-button hud-reopen-btn ml-auto"
               aria-label={t.recorder.hudShow} title={t.recorder.hudShow}
               onClick={() => {

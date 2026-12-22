@@ -1,6 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
+import { isIosBuild } from "../lib/platform";
 
 export type UpdateProgress =
   | { phase: "downloading"; percent: number | null }
@@ -20,7 +21,7 @@ export interface UpdaterService {
 }
 
 export function isUpdaterSupported(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  return !isIosBuild && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
 export const updaterService: UpdaterService = {

@@ -6,6 +6,7 @@
     "hud"
   ],
   "local": true,
+  "platforms": ["windows", "macOS", "linux"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",

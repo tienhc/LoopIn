@@ -3,7 +3,12 @@ use loopin_core::db;
 mod export;
 mod google_auth;
 mod google_drive;
+#[cfg(desktop)]
 mod hud;
+#[cfg(mobile)]
+mod hud {
+    pub const HUD_LABEL: &str = "hud";
+}
 mod images;
 mod ipc;
 use loopin_core::names;
@@ -158,6 +163,14 @@ fn acquire_instance_lock(
     unreachable!()
 }
 
+#[cfg(mobile)]
+#[tauri::mobile_entry_point]
+fn run_mobile() {
+    if run().is_err() {
+        eprintln!("loopin_startup_failed");
+    }
+}
+
 pub fn run() -> tauri::Result<()> {
     #[cfg(debug_assertions)]
     {
@@ -189,20 +202,24 @@ pub fn run() -> tauri::Result<()> {
             }));
             app.manage(database);
             app.manage(recording::Recorder::default());
+            #[cfg(desktop)]
             app.manage(hud::HudState::default());
             app.manage(export::ExportGate::default());
             let config = &app.config().app.windows[0];
             let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
                 .on_navigation(trusted_app_url)
                 .build()?;
-            let app_handle = app.handle().clone();
-            window.on_window_event(move |event| {
-                if matches!(event, tauri::WindowEvent::Destroyed) {
-                    if let Some(hud_window) = app_handle.get_webview_window(hud::HUD_LABEL) {
-                        let _ = hud_window.destroy();
+            #[cfg(desktop)]
+            {
+                let app_handle = app.handle().clone();
+                window.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        if let Some(hud_window) = app_handle.get_webview_window(hud::HUD_LABEL) {
+                            let _ = hud_window.destroy();
+                        }
                     }
-                }
-            });
+                });
+            }
             #[cfg(windows)]
             setup_capture(&window)?;
             #[cfg(not(windows))]
@@ -256,9 +273,13 @@ pub fn run() -> tauri::Result<()> {
             ipc::open_local_storage,
             images::save_note_image,
             images::pick_note_image,
+            #[cfg(desktop)]
             hud::hud_sync_state,
+            #[cfg(desktop)]
             hud::hud_ready,
+            #[cfg(desktop)]
             hud::hud_set_expanded,
+            #[cfg(desktop)]
             hud::hud_action,
         ])
         .run(app_context())

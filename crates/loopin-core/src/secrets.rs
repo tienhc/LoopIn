@@ -2,9 +2,9 @@ use crate::ipc::{ErrorKey, Result};
 use keyring::{Entry, Error};
 
 fn entry(name: &str) -> Result<Entry> {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     return Entry::new("com.loopin.app", name).map_err(|_| ErrorKey::CredentialsUnavailable.into());
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     {
         let _ = name;
         Err(ErrorKey::CredentialsUnavailable.into())

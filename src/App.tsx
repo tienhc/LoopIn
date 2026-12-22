@@ -17,6 +17,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { useTranslation } from "./i18n";
 import { buildHudSnapshot } from "./lib/hudSnapshot";
 import { flushDrafts } from "./lib/useDraft";
+import { isIosBuild } from "./lib/platform";
 import { recorderService, useRecorder } from "./services/recorderService";
 import { isUpdaterSupported } from "./services/updaterService";
 import { formatIpcError, normalizeIpcError, tauriApi } from "./services/tauriApi";
@@ -90,7 +91,7 @@ export function App() {
     prevLiveSpeech.current = liveSpeechActive;
   }, [liveSpeechActive]);
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || isIosBuild) return;
     const listener = getCurrentWindow().onCloseRequested(async (event) => {
       const { status } = useRecorder.getState();
       const locale = translations.current;
@@ -120,7 +121,7 @@ export function App() {
   }, [language, settings?.theme, t.common.appName]);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || isIosBuild) return;
     let disposed = false;
     let throttleTimer: ReturnType<typeof setTimeout> | undefined;
     let lastImmediateKey = "";
