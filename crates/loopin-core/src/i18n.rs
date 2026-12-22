@@ -356,9 +356,17 @@ pub enum Key {
     TemplateContentClientMeeting,
     TemplateContentOneOnOne,
     TemplateContentProjectReview,
+    SpeechOffline,
+    SpeechCloud,
+    SpeechDownloadModel,
+    SpeechDownloading,
+    SpeechHelperMissing,
+    SpeechOfflineDescription,
+    UpdaterNoNativeRelease,
+    NoteEditorEditBlock,
 }
 
-const VI: [&str; 352] = [
+const VI: [&str; 360] = [
     r#"LoopIn"#,
     r#"Hủy"#,
     r#"Thử lại"#,
@@ -768,9 +776,17 @@ const VI: [&str; 352] = [
 
 ## Việc tiếp theo
 - [ ] Việc cần làm — người phụ trách — hạn hoàn thành"#,
+    r#"Miễn phí ngoại tuyến"#,
+    r#"Nhận dạng qua AI"#,
+    r#"Tải mô hình nhận dạng (78 MB)"#,
+    r#"Đang tải mô hình nhận dạng…"#,
+    r#"Chưa có trình nhận dạng Whisper trên thiết bị."#,
+    r#"Âm thanh được nhận dạng trên thiết bị, không cần API key."#,
+    r#"Chưa có bản Iced chính thức để cập nhật."#,
+    r#"Sửa khối"#,
 ];
 
-const EN: [&str; 352] = [
+const EN: [&str; 360] = [
     r#"LoopIn"#,
     r#"Cancel"#,
     r#"Retry"#,
@@ -1180,9 +1196,17 @@ const EN: [&str; 352] = [
 
 ## Next steps
 - [ ] Task — owner — due date"#,
+    r#"Free offline recognition"#,
+    r#"Cloud AI recognition"#,
+    r#"Download speech model (78 MB)"#,
+    r#"Downloading speech model…"#,
+    r#"The local Whisper speech engine is unavailable."#,
+    r#"Speech is recognized on this device without an API key."#,
+    r#"No native update has been published yet."#,
+    r#"Edit block"#,
 ];
 
-const JA: [&str; 352] = [
+const JA: [&str; 360] = [
     r#"LoopIn"#,
     r#"キャンセル"#,
     r#"再試行"#,
@@ -1592,6 +1616,14 @@ const JA: [&str; 352] = [
 
 ## 今後の対応
 - [ ] 対応内容／担当者／期限"#,
+    r#"無料オフライン文字起こし"#,
+    r#"クラウドAI文字起こし"#,
+    r#"音声認識モデルをダウンロード（78 MB）"#,
+    r#"音声認識モデルをダウンロード中…"#,
+    r#"ローカル Whisper 音声認識エンジンを利用できません。"#,
+    r#"APIキーを使わず、この端末で音声を認識します。"#,
+    r#"ネイティブ版のアップデートはまだ公開されていません。"#,
+    r#"ブロックを編集"#,
 ];
 
 pub fn text(language: UiLanguage, key: Key) -> &'static str {

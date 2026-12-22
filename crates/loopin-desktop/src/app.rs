@@ -1,3 +1,4 @@
+use crate::visual_notes::{self, NoteMode, VisualNotes};
 use iced::{
     advanced::input_method,
     event, keyboard,
@@ -12,21 +13,27 @@ use loopin_core::{
     google_drive,
     i18n::{self, Key},
     model::*,
-    recording::{self, wasapi},
+    recording::{self, screen, wasapi},
     services::Services,
+    speech,
     storage::{self, LocalStore},
+    updater,
 };
 use serde_json::{json, Value};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fmt,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 
 type Events = Arc<Mutex<VecDeque<(String, Value)>>>;
 type Audio = Arc<tokio::sync::Mutex<Option<wasapi::Native>>>;
+type Screen = Arc<tokio::sync::Mutex<Option<screen::Screen>>>;
 
 #[derive(Debug, Clone)]
 pub struct Boot {
@@ -36,6 +43,8 @@ pub struct Boot {
     page: MeetingPage,
     recovery: Vec<recording::RecoveryEntry>,
     events: Events,
+    speech_helper: bool,
+    speech_model: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +61,14 @@ pub enum Dialog {
     Drive,
     Export,
     CloseRecording,
+    ScreenSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecorderMode {
+    Screen,
+    Audio,
+    Import,
 }
 
 #[derive(Debug, Clone)]
@@ -70,7 +87,26 @@ pub enum Operation {
     Transcribe(bool),
     Summary,
     Sync(Option<DriveFolder>),
-    Close(window::Id),
+    InstallUpdate(updater::Update),
+    Close,
+}
+
+#[derive(Debug, Clone)]
+pub enum UpdaterStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    NoRelease,
+    Available(updater::Update),
+    Downloading,
+    Installing,
+    Failed(IpcError),
+}
+
+impl UpdaterStatus {
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading | Self::Installing)
+    }
 }
 
 #[derive(Clone)]
@@ -83,6 +119,15 @@ impl fmt::Debug for SecretText {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    CheckUpdate,
+    UpdateChecked(Result<updater::Check>),
+    InstallUpdate,
+    UpdateInstalled(Result<()>),
+    WindowOpened,
+    ToggleHud,
+    ToggleHudNotes,
+    DragHud,
+    OpenMain,
     Booted(Result<Boot>),
     Retry,
     Library(Result<LibraryPage>, u64, bool),
@@ -100,7 +145,19 @@ pub enum Message {
     Insert(String),
     Format(String, String),
     Template(Key),
-    TogglePreview,
+    ChangeNoteMode(NoteMode),
+    BeginBlock(usize),
+    EditBlock(text_editor::Action),
+    FinishBlock,
+    AddBlock,
+    RemoveBlock(usize),
+    MoveBlock(usize, bool),
+    ToggleNoteTask(usize, bool),
+    PickNoteImage,
+    PasteNoteContent,
+    NoteContentPasted(Result<loopin_core::images::ClipboardContent>),
+    NoteImagePicked(Result<SavedImage>),
+    NoteImagesLoaded(u64, Vec<(String, iced::widget::image::Handle)>),
     SaveDraft,
     Saved(Result<Meeting>, u64),
     Operation(Operation),
@@ -115,7 +172,7 @@ pub enum Message {
     ToggleInspector,
     ToggleAi,
     Tick,
-    Event(Event),
+    Event(Event, window::Id),
     Close(window::Id),
     BookmarkLabel(String),
     ActionText(String),
@@ -125,7 +182,7 @@ pub enum Message {
     FileImported(Result<SavedRecording>),
     Exported(Result<ExportResult>),
     OpenStorage(Option<String>),
-    OpenMedia(String),
+
     Done(Result<()>),
     AuthRefresh,
     AuthLogin,
@@ -156,27 +213,48 @@ pub enum Message {
     RemoveApiKey,
     CredentialSaved(Result<()>),
     StartAudio,
+    ChooseRecorderMode(RecorderMode),
+    SelectScreen,
+    ScreenSources(Result<Vec<screen::Source>>),
+    StartScreen(screen::Source),
+    ScreenSwitched(Result<()>, screen::Source),
     AudioStarted(Result<WasapiStarted>),
     PauseAudio,
     AudioPaused(Result<WasapiStarted>),
     StopAudio,
     AudioStopped(Result<SavedRecording>),
+    RecoverRecordings,
+    RecordingsRecovered(Result<Vec<recording::RecoveryEntry>>),
     Mic(bool),
     Loopback(bool),
     MicGain(f32),
     SystemGain(f32),
     AudioEvent(wasapi::RecordingEvent),
     ToggleLive(bool),
+    ChooseSpeech(bool),
+    DownloadSpeechModel,
+    SpeechModelDownloaded(Result<()>),
     LiveTranscribed(Result<(String, u64, Vec<TranscriptSegment>)>),
     ChooseClip(usize),
     Seek(u64),
+    SeekRecording(Option<String>, u64),
     MarkdownLink(markdown::Uri),
     TogglePlayback,
     PlaybackStarted(Result<Arc<loopin_core::playback::Playback>>),
     PlaybackSpeed(f32),
+    ToggleVideo,
+    ToggleScreenPreview,
+    ToggleRecorderOptions,
 }
 
 pub struct App {
+    pub updater_status: UpdaterStatus,
+    pub update_percent: u64,
+    update_progress: Arc<AtomicU64>,
+    pub main_window: window::Id,
+    focused_window: window::Id,
+    pub hud_window: Option<window::Id>,
+    pub hud_expanded: bool,
     pub store: Option<Arc<LocalStore>>,
     pub services: Option<Services>,
     pub settings: Option<Settings>,
@@ -190,7 +268,11 @@ pub struct App {
     pub tags: String,
     pub editor: text_editor::Content,
     pub preview: Vec<markdown::Item>,
-    pub preview_mode: bool,
+    pub note_mode: NoteMode,
+    pub visual_notes: VisualNotes,
+    pub note_image_refs: Vec<String>,
+    pub note_images: HashMap<String, iced::widget::image::Handle>,
+    image_generation: u64,
     revision: u64,
     saved_revision: u64,
     title_edited: bool,
@@ -225,14 +307,27 @@ pub struct App {
     pub summary_model: String,
     pub recovery: Vec<recording::RecoveryEntry>,
     audio: Audio,
+    screen: Screen,
+    pub screen_source: Option<screen::Source>,
+    pub screen_sources: Vec<screen::Source>,
+    pub screen_preview: Option<iced::widget::image::Handle>,
+    capture_preview: Option<Arc<Mutex<Option<loopin_core::playback::Frame>>>>,
+    screen_failed: Arc<AtomicBool>,
+    pub show_screen_preview: bool,
     pub audio_status: Option<WasapiStarted>,
     pub audio_busy: bool,
+    pub recorder_mode: RecorderMode,
+    pub recorder_options: bool,
     pub mic: bool,
     pub loopback: bool,
     pub mic_gain: f32,
     pub system_gain: f32,
     pub levels: Option<WasapiLevelEvent>,
     pub live_enabled: bool,
+    pub speech_local: bool,
+    pub speech_helper: bool,
+    pub speech_model: bool,
+    pub speech_downloading: bool,
     pub live_busy: bool,
     live_cursor: u64,
     live_retry: Instant,
@@ -240,6 +335,9 @@ pub struct App {
     pub clip: usize,
     pub position: u64,
     pub playback: Option<Arc<loopin_core::playback::Playback>>,
+    pub video_frame: Option<iced::widget::image::Handle>,
+    pub waveform: Option<Vec<f32>>,
+    pub show_video: bool,
     pub playback_speed: f32,
     pub playback_busy: bool,
     close_after_audio: Option<window::Id>,
@@ -255,7 +353,9 @@ fn bootstrap() -> Task<Message> {
                     .map(std::path::PathBuf::from)
                     .unwrap_or(dir);
                 let store = Arc::new(LocalStore::open(&dir)?);
-                let recovery = recording::recover(&store.database, &[])?;
+                let recovery = screen::recover(&store.database)?;
+                let speech_helper = speech::helper_available();
+                let speech_model = speech::model_ready(&store.database);
                 let (settings, page) = store.database.run_blocking(|db, root| {
                     Ok((
                         Database::get_settings(db)?,
@@ -286,6 +386,8 @@ fn bootstrap() -> Task<Message> {
                     page,
                     recovery,
                     events,
+                    speech_helper,
+                    speech_model,
                 })
             })
             .await
@@ -305,8 +407,22 @@ fn call<T: Send + 'static>(
 
 impl App {
     pub fn new() -> (Self, Task<Message>) {
+        let (main_window, open) = window::open(window::Settings {
+            size: iced::Size::new(1280.0, 800.0),
+            min_size: Some(iced::Size::new(960.0, 640.0)),
+            icon: crate::platform::app_icon(),
+            exit_on_close_request: false,
+            ..Default::default()
+        });
         (
             Self {
+                updater_status: UpdaterStatus::Idle,
+                update_percent: 0,
+                update_progress: Arc::new(AtomicU64::new(0)),
+                main_window,
+                focused_window: main_window,
+                hud_window: None,
+                hud_expanded: false,
                 store: None,
                 services: None,
                 settings: None,
@@ -320,7 +436,11 @@ impl App {
                 tags: String::new(),
                 editor: text_editor::Content::new(),
                 preview: vec![],
-                preview_mode: false,
+                note_mode: NoteMode::Visual,
+                visual_notes: VisualNotes::default(),
+                note_image_refs: vec![],
+                note_images: HashMap::new(),
+                image_generation: 0,
                 revision: 0,
                 saved_revision: 0,
                 title_edited: false,
@@ -355,14 +475,27 @@ impl App {
                 summary_model: String::new(),
                 recovery: vec![],
                 audio: Arc::new(tokio::sync::Mutex::new(None)),
+                screen: Arc::new(tokio::sync::Mutex::new(None)),
+                screen_source: None,
+                screen_sources: vec![],
+                screen_preview: None,
+                capture_preview: None,
+                screen_failed: Arc::new(AtomicBool::new(false)),
+                show_screen_preview: true,
                 audio_status: None,
                 audio_busy: false,
+                recorder_mode: RecorderMode::Screen,
+                recorder_options: false,
                 mic: true,
                 loopback: true,
                 mic_gain: 1.,
                 system_gain: 1.,
                 levels: None,
                 live_enabled: false,
+                speech_local: true,
+                speech_helper: false,
+                speech_model: false,
+                speech_downloading: false,
                 live_busy: false,
                 live_cursor: 0,
                 live_retry: Instant::now(),
@@ -370,11 +503,14 @@ impl App {
                 clip: 0,
                 position: 0,
                 playback: None,
+                video_frame: None,
+                waveform: None,
+                show_video: true,
                 playback_speed: 1.0,
                 playback_busy: false,
                 close_after_audio: None,
             },
-            bootstrap(),
+            Task::batch([open.map(|_| Message::WindowOpened), bootstrap()]),
         )
     }
 
@@ -389,8 +525,36 @@ impl App {
     pub fn theme(&self) -> iced::Theme {
         crate::theme::create(self.settings.as_ref().map_or(Theme::Light, |s| s.theme))
     }
+    fn show_hud(&mut self) -> Task<Message> {
+        if self.hud_window.is_some() || self.audio_status.is_none() {
+            return Task::none();
+        }
+        self.hud_expanded = false;
+        let (id, open) = window::open(window::Settings {
+            size: iced::Size::new(410.0, 76.0),
+            position: window::Position::SpecificWith(|size, screen| {
+                iced::Point::new((screen.width - size.width - 24.0).max(0.0), 24.0)
+            }),
+            resizable: false,
+            decorations: false,
+            minimizable: false,
+            level: window::Level::AlwaysOnTop,
+            icon: crate::platform::app_icon(),
+            exit_on_close_request: false,
+            ..Default::default()
+        });
+        self.hud_window = Some(id);
+        open.map(|_| Message::WindowOpened)
+    }
+
+    fn hide_hud(&mut self) -> Task<Message> {
+        self.hud_expanded = false;
+        self.hud_window
+            .take()
+            .map_or_else(Task::none, window::close)
+    }
     pub fn locked(&self) -> bool {
-        self.audio_status.is_some() || self.audio_busy || self.operation_busy
+        self.audio_status.is_some() || self.audio_busy || self.operation_busy || self.playback_busy
     }
     pub fn subscription(&self) -> Subscription<Message> {
         let queued_events = self.events.lock().is_ok_and(|events| !events.is_empty());
@@ -403,12 +567,18 @@ impl App {
             || self.playback_busy
             || self.auth_busy
             || self.cloud_busy
-            || self.live_busy;
+            || self.live_busy
+            || self.updater_status.busy();
         Subscription::batch([
-            event::listen_with(|event, _, _| Some(Message::Event(event))),
+            event::listen_with(|event, _, id| Some(Message::Event(event, id))),
             window::close_requests().map(Message::Close),
             if needs_timer {
-                iced::time::every(Duration::from_millis(150)).map(|_| Message::Tick)
+                iced::time::every(Duration::from_millis(if self.playback.is_some() {
+                    50
+                } else {
+                    150
+                }))
+                .map(|_| Message::Tick)
             } else {
                 Subscription::none()
             },
@@ -433,8 +603,14 @@ impl App {
         self.title = meeting.card.title.clone();
         self.tags = meeting.card.tags.join(", ");
         self.editor = text_editor::Content::with_text(&meeting.notes_markdown);
-        self.preview = markdown::parse(&meeting.notes_markdown).collect();
+        self.preview = visual_notes::preview(&meeting.notes_markdown);
+        self.visual_notes.rebuild(&meeting.notes_markdown);
+        self.note_image_refs.clear();
+        self.note_images.clear();
+        self.image_generation += 1;
         self.playback = None;
+        self.video_frame = None;
+        self.waveform = None;
         self.clip = 0;
         self.position = 0;
         self.saved_revision = self.revision;
@@ -443,6 +619,22 @@ impl App {
         self.tags_edited = false;
         self.failed_revision = None;
         self.selected = Some(meeting);
+    }
+
+    fn replace_notes(&mut self, notes: String, rebuild: bool) {
+        self.editor = text_editor::Content::with_text(&notes);
+        self.notes_edited = true;
+        self.changed();
+        if rebuild {
+            self.visual_notes.rebuild(&notes);
+        }
+        if self.note_mode == NoteMode::Preview {
+            self.preview = visual_notes::preview(&notes);
+        }
+    }
+
+    fn use_visual_editor(&self) -> bool {
+        self.note_mode == NoteMode::Visual && self.focused_window == self.main_window
     }
     fn refresh(&mut self, more: bool) -> Task<Message> {
         let Some(db) = self.db() else {
@@ -480,6 +672,48 @@ impl App {
                 }
             },
             move |result| Message::Library(result, generation, more),
+        )
+    }
+    fn load_note_images(&mut self) -> Task<Message> {
+        let Some(db) = self.db() else {
+            return Task::none();
+        };
+        let references = loopin_core::images::references(&self.editor.text());
+        if references == self.note_image_refs {
+            return Task::none();
+        }
+        self.note_images.retain(|uri, _| references.contains(uri));
+        self.note_image_refs = references;
+        let missing = self
+            .note_image_refs
+            .iter()
+            .filter(|uri| !self.note_images.contains_key(*uri))
+            .cloned()
+            .collect::<Vec<_>>();
+        self.image_generation += 1;
+        let generation = self.image_generation;
+        if missing.is_empty() {
+            return Task::none();
+        }
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    missing
+                        .into_iter()
+                        .filter_map(|uri| {
+                            let (width, height, pixels) =
+                                loopin_core::images::preview(db.images_dir(), &uri).ok()?;
+                            Some((
+                                uri,
+                                iced::widget::image::Handle::from_rgba(width, height, pixels),
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default()
+            },
+            move |images| Message::NoteImagesLoaded(generation, images),
         )
     }
     fn save(&mut self) -> Task<Message> {
@@ -555,8 +789,8 @@ impl App {
     }
     fn execute(&mut self, op: Operation) -> Task<Message> {
         let Some(db) = self.db() else {
-            if let Operation::Close(id) = op {
-                return window::close(id);
+            if let Operation::Close = op {
+                return iced::exit();
             }
             return Task::none();
         };
@@ -604,7 +838,27 @@ impl App {
                     Message::Deleted,
                 )
             }
-            Operation::Close(id) => window::close(id),
+            Operation::Close => iced::exit(),
+            Operation::InstallUpdate(update) => {
+                if self.locked()
+                    || self.cloud_busy
+                    || self.live_busy
+                    || self.speech_downloading
+                    || self.auth_busy
+                {
+                    self.notice = Some(self.t(Key::UpdaterBusyRecording).to_owned());
+                    return Task::none();
+                }
+                self.playback = None;
+                self.operation_busy = true;
+                self.update_percent = 0;
+                self.update_progress = Arc::new(AtomicU64::new(0));
+                self.updater_status = UpdaterStatus::Downloading;
+                Task::perform(
+                    updater::download_and_install(db, update, self.update_progress.clone()),
+                    Message::UpdateInstalled,
+                )
+            }
             _ if id.is_none() => Task::none(),
             Operation::Bookmark => {
                 let meeting_id = id.unwrap();
@@ -840,6 +1094,73 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::CheckUpdate => {
+                if self.updater_status.busy() {
+                    return Task::none();
+                }
+                self.updater_status = UpdaterStatus::Checking;
+                Task::perform(
+                    updater::check(env!("CARGO_PKG_VERSION").to_owned()),
+                    Message::UpdateChecked,
+                )
+            }
+            Message::UpdateChecked(result) => {
+                self.updater_status = match result {
+                    Ok(updater::Check::UpToDate) => UpdaterStatus::UpToDate,
+                    Ok(updater::Check::NoRelease) => UpdaterStatus::NoRelease,
+                    Ok(updater::Check::Available(update)) => UpdaterStatus::Available(update),
+                    Err(error) => UpdaterStatus::Failed(error),
+                };
+                Task::none()
+            }
+            Message::InstallUpdate => {
+                if self.locked()
+                    || self.cloud_busy
+                    || self.live_busy
+                    || self.speech_downloading
+                    || self.auth_busy
+                {
+                    self.notice = Some(self.t(Key::UpdaterBusyRecording).to_owned());
+                    return Task::none();
+                }
+                if let UpdaterStatus::Available(update) = &self.updater_status {
+                    return self.request(Operation::InstallUpdate(update.clone()));
+                }
+                Task::none()
+            }
+            Message::UpdateInstalled(result) => {
+                self.operation_busy = false;
+                match result {
+                    Ok(()) => iced::exit(),
+                    Err(error) => {
+                        self.updater_status = UpdaterStatus::Failed(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::WindowOpened => Task::none(),
+            Message::ToggleHud => {
+                if self.hud_window.is_some() {
+                    self.hide_hud()
+                } else {
+                    self.show_hud()
+                }
+            }
+            Message::ToggleHudNotes => {
+                if let Some(id) = self.hud_window {
+                    self.hud_expanded = !self.hud_expanded;
+                    return window::resize(
+                        id,
+                        iced::Size::new(410.0, if self.hud_expanded { 285.0 } else { 76.0 }),
+                    );
+                }
+                Task::none()
+            }
+            Message::DragHud => self.hud_window.map_or_else(Task::none, window::drag),
+            Message::OpenMain => Task::batch([
+                window::minimize(self.main_window, false),
+                window::gain_focus(self.main_window),
+            ]),
             Message::Booted(Ok(boot)) => {
                 self.store = Some(boot.store);
                 self.services = Some(boot.services);
@@ -848,6 +1169,8 @@ impl App {
                 self.list_cursor = boot.page.next_cursor;
                 self.events = boot.events;
                 self.recovery = boot.recovery;
+                self.speech_helper = boot.speech_helper;
+                self.speech_model = boot.speech_model;
                 if cfg!(debug_assertions) && std::env::var_os("LOOPIN_NATIVE_TEST_DATA").is_some() {
                     Task::none()
                 } else {
@@ -994,8 +1317,10 @@ impl App {
                 if edited {
                     self.notes_edited = true;
                     self.changed();
-                    if self.preview_mode {
-                        self.preview = markdown::parse(&self.editor.text()).collect();
+                    if self.note_mode == NoteMode::Preview {
+                        self.preview = visual_notes::preview(&self.editor.text());
+                    } else if self.note_mode == NoteMode::Visual {
+                        self.visual_notes.rebuild(&self.editor.text());
                     }
                 }
                 Task::none()
@@ -1004,27 +1329,194 @@ impl App {
                 if self.composing || self.operation_busy {
                     return Task::none();
                 }
+                if self.note_mode == NoteMode::Preview && self.focused_window == self.main_window {
+                    self.note_mode = NoteMode::Visual;
+                    self.visual_notes.rebuild(&self.editor.text());
+                }
+                if self.use_visual_editor() {
+                    if self.visual_notes.active.is_none() {
+                        self.visual_notes.add(&self.editor.text());
+                    }
+                    let action =
+                        text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(value)));
+                    return self.update(Message::EditBlock(action));
+                }
                 self.editor
                     .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
                         Arc::new(value),
                     )));
                 self.notes_edited = true;
                 self.changed();
-                self.preview = markdown::parse(&self.editor.text()).collect();
-                Task::none()
+                self.preview = visual_notes::preview(&self.editor.text());
+                if self.note_mode == NoteMode::Visual {
+                    self.visual_notes.rebuild(&self.editor.text());
+                }
+                self.load_note_images()
             }
             Message::Format(prefix, suffix) => {
-                let value = format!(
-                    "{prefix}{}{suffix}",
-                    self.editor.selection().unwrap_or_default()
-                );
+                let selection = if self.use_visual_editor() {
+                    self.visual_notes
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.content.selection())
+                } else {
+                    self.editor.selection()
+                };
+                let value = format!("{prefix}{}{suffix}", selection.unwrap_or_default());
                 self.update(Message::Insert(value))
             }
             Message::Template(key) => self.update(Message::Insert(format!("\n{}\n", self.t(key)))),
-            Message::TogglePreview => {
-                self.preview_mode = !self.preview_mode;
-                if self.preview_mode {
-                    self.preview = markdown::parse(&self.editor.text()).collect();
+            Message::ChangeNoteMode(mode) => {
+                if self.composing || self.operation_busy {
+                    return Task::none();
+                }
+                self.note_mode = mode;
+                let notes = self.editor.text();
+                self.visual_notes.rebuild(&notes);
+                self.preview = visual_notes::preview(&notes);
+                self.load_note_images()
+            }
+            Message::BeginBlock(index) => {
+                if !self.composing && !self.operation_busy {
+                    self.visual_notes.begin(&self.editor.text(), index);
+                    return iced::widget::operation::focus("note-block-editor");
+                }
+                Task::none()
+            }
+            Message::EditBlock(action) => {
+                if self.operation_busy {
+                    return Task::none();
+                }
+                if let Some(notes) = self.visual_notes.edit(&self.editor.text(), action) {
+                    self.replace_notes(notes, false);
+                    return self.load_note_images();
+                }
+                Task::none()
+            }
+            Message::FinishBlock => {
+                if !self.composing {
+                    self.visual_notes.rebuild(&self.editor.text());
+                }
+                Task::none()
+            }
+            Message::AddBlock => {
+                if !self.composing && !self.operation_busy {
+                    self.visual_notes.add(&self.editor.text());
+                    return iced::widget::operation::focus("note-block-editor");
+                }
+                Task::none()
+            }
+            Message::RemoveBlock(index) => {
+                if !self.composing && !self.operation_busy {
+                    if let Some(notes) = self.visual_notes.remove(&self.editor.text(), index) {
+                        self.replace_notes(notes, false);
+                        return self.load_note_images();
+                    }
+                }
+                Task::none()
+            }
+            Message::MoveBlock(index, up) => {
+                if !self.composing && !self.operation_busy {
+                    if let Some(notes) =
+                        self.visual_notes.move_block(&self.editor.text(), index, up)
+                    {
+                        self.replace_notes(notes, false);
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleNoteTask(offset, done) => {
+                if !self.composing && !self.operation_busy {
+                    if let Some(notes) =
+                        loopin_core::notes::set_task(&self.editor.text(), offset, done)
+                    {
+                        self.replace_notes(notes, true);
+                    }
+                }
+                Task::none()
+            }
+            Message::PickNoteImage => {
+                if self.operation_busy || self.composing || self.selected.is_none() {
+                    return Task::none();
+                }
+                let Some(db) = self.db() else {
+                    return Task::none();
+                };
+                self.operation_busy = true;
+                Task::perform(
+                    async move {
+                        let path = rfd::AsyncFileDialog::new()
+                            .add_filter(
+                                "PNG / JPEG / WebP / GIF",
+                                &["png", "jpg", "jpeg", "webp", "gif"],
+                            )
+                            .pick_file()
+                            .await
+                            .ok_or(ErrorKey::Cancelled)?
+                            .path()
+                            .to_path_buf();
+                        recording::worker(move || {
+                            loopin_core::images::import_path(db.images_dir(), &path)
+                        })
+                        .await
+                    },
+                    Message::NoteImagePicked,
+                )
+            }
+            Message::PasteNoteContent => {
+                if self.operation_busy || self.composing || self.selected.is_none() {
+                    return Task::none();
+                }
+                #[cfg(debug_assertions)]
+                if std::env::var_os("LOOPIN_NATIVE_TEST_DATA").is_some() {
+                    return iced::clipboard::read().map(|text| {
+                        Message::NoteContentPasted(
+                            text.map(loopin_core::images::ClipboardContent::Text)
+                                .ok_or_else(|| ErrorKey::Cancelled.into()),
+                        )
+                    });
+                }
+                let Some(db) = self.db() else {
+                    return Task::none();
+                };
+                self.operation_busy = true;
+                Task::perform(
+                    recording::worker(move || loopin_core::images::paste(db.images_dir())),
+                    Message::NoteContentPasted,
+                )
+            }
+            Message::NoteContentPasted(result) => {
+                self.operation_busy = false;
+                match result {
+                    Ok(loopin_core::images::ClipboardContent::Image(saved)) => {
+                        self.update(Message::NoteImagePicked(Ok(saved)))
+                    }
+                    Ok(loopin_core::images::ClipboardContent::Text(text)) => {
+                        self.update(Message::Insert(text))
+                    }
+                    Err(error) => {
+                        self.fail(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::NoteImagePicked(result) => {
+                self.operation_busy = false;
+                match result {
+                    Ok(saved) => self.update(Message::Insert(format!(
+                        "\n![{}]({})\n",
+                        self.t(Key::NoteEditorImageAlt),
+                        saved.markdown_url
+                    ))),
+                    Err(error) => {
+                        self.fail(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::NoteImagesLoaded(generation, images) => {
+                if generation == self.image_generation {
+                    self.note_images.extend(images);
                 }
                 Task::none()
             }
@@ -1041,7 +1533,11 @@ impl App {
                             self.tags_edited = false;
                         }
                         self.selected = Some(meeting);
-                        Task::batch([self.refresh(false), self.continue_pending()])
+                        Task::batch([
+                            self.refresh(false),
+                            self.load_note_images(),
+                            self.continue_pending(),
+                        ])
                     }
                     Err(e) => {
                         self.fail(e);
@@ -1063,7 +1559,7 @@ impl App {
                     Ok(meeting) => self.set_meeting(meeting),
                     Err(e) => self.fail(e),
                 }
-                self.refresh(false)
+                Task::batch([self.refresh(false), self.load_note_images()])
             }
             Message::Deleted(result) => {
                 self.operation_busy = false;
@@ -1191,30 +1687,6 @@ impl App {
                 };
                 Task::perform(
                     recording::worker(move || crate::platform::open_storage(&db, path.as_deref())),
-                    Message::Done,
-                )
-            }
-            Message::OpenMedia(path) => {
-                let Some(db) = self.db() else {
-                    return Task::none();
-                };
-                Task::perform(
-                    recording::worker(move || {
-                        let path = std::path::PathBuf::from(path)
-                            .canonicalize()
-                            .map_err(|_| ErrorKey::DiskIo)?;
-                        if path.parent()
-                            != Some(
-                                db.recordings_dir()
-                                    .canonicalize()
-                                    .map_err(|_| ErrorKey::DiskIo)?
-                                    .as_path(),
-                            )
-                        {
-                            return Err(ErrorKey::PermissionDenied.into());
-                        }
-                        open::that_detached(path).map_err(|_| ErrorKey::DiskIo.into())
-                    }),
                     Message::Done,
                 )
             }
@@ -1483,17 +1955,88 @@ impl App {
                 }
                 Task::none()
             }
-            Message::StartAudio => self.start_audio(),
+            Message::StartAudio => self.start_audio(None),
+            Message::ChooseRecorderMode(mode) => {
+                if !self.audio_busy && self.audio_status.is_none() {
+                    self.recorder_mode = mode;
+                }
+                Task::none()
+            }
+            Message::ToggleRecorderOptions => {
+                self.recorder_options = !self.recorder_options;
+                Task::none()
+            }
+            Message::SelectScreen => {
+                if self.audio_busy {
+                    return Task::none();
+                }
+                self.screen_sources.clear();
+                self.dialog = Some(Dialog::ScreenSource);
+                Task::perform(recording::worker(screen::sources), Message::ScreenSources)
+            }
+            Message::ScreenSources(result) => {
+                if matches!(self.dialog, Some(Dialog::ScreenSource)) {
+                    match result {
+                        Ok(sources) => self.screen_sources = sources,
+                        Err(error) => {
+                            self.dialog = None;
+                            self.fail(error);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::StartScreen(source) => {
+                self.dialog = None;
+                if self.screen_source.is_some() {
+                    let screen = self.screen.clone();
+                    let requested = source.clone();
+                    self.audio_busy = true;
+                    return Task::perform(
+                        async move {
+                            screen
+                                .lock()
+                                .await
+                                .as_ref()
+                                .ok_or(ErrorKey::NotFound)?
+                                .switch(requested)
+                                .await
+                        },
+                        move |result| Message::ScreenSwitched(result, source.clone()),
+                    );
+                }
+                self.start_audio(Some(source))
+            }
+            Message::ScreenSwitched(result, source) => {
+                self.audio_busy = false;
+                match result {
+                    Ok(()) => self.screen_source = Some(source),
+                    Err(error) => self.fail(error),
+                }
+                Task::none()
+            }
+            Message::ToggleScreenPreview => {
+                self.show_screen_preview = !self.show_screen_preview;
+                Task::none()
+            }
             Message::AudioStarted(result) => {
                 self.audio_busy = false;
                 match result {
-                    Ok(status) => self.audio_status = Some(status),
-                    Err(e) => self.fail(e),
+                    Ok(status) => {
+                        self.audio_status = Some(status);
+                        return self.show_hud();
+                    }
+                    Err(e) => {
+                        self.screen_source = None;
+                        self.capture_preview = None;
+                        self.fail(e);
+                    }
                 }
                 Task::none()
             }
             Message::PauseAudio => {
                 let audio = self.audio.clone();
+                let screen = self.screen.clone();
                 let pause = self
                     .audio_status
                     .as_ref()
@@ -1501,13 +2044,23 @@ impl App {
                 self.audio_busy = true;
                 Task::perform(
                     async move {
-                        audio
+                        let video = screen.lock().await;
+                        if let Some(video) = video.as_ref() {
+                            video.pause(pause).await?;
+                        }
+                        let result = audio
                             .lock()
                             .await
                             .as_ref()
                             .ok_or(ErrorKey::NotFound)?
                             .pause(pause)
-                            .await
+                            .await;
+                        if result.is_err() {
+                            if let Some(video) = video.as_ref() {
+                                let _ = video.pause(!pause).await;
+                            }
+                        }
+                        result
                     },
                     Message::AudioPaused,
                 )
@@ -1522,16 +2075,60 @@ impl App {
             }
             Message::StopAudio => self.stop_audio(),
             Message::AudioStopped(result) => {
+                let session = self
+                    .audio_status
+                    .as_ref()
+                    .map(|status| status.session.clone());
                 self.audio_busy = false;
                 self.audio_status = None;
+                self.screen_source = None;
+                self.screen_preview = None;
+                self.capture_preview = None;
                 self.levels = None;
                 if let Err(e) = result {
+                    if let Some(session) = session {
+                        if !matches!(e.message_key(), ErrorKey::EmptyRecording) {
+                            self.recovery.push(recording::RecoveryEntry::Failed {
+                                session_id: session.session_id,
+                                meeting_id: session.meeting_id,
+                                error: e.clone(),
+                            });
+                        }
+                    }
                     self.fail(e)
                 }
-                if let Some(id) = self.close_after_audio.take() {
-                    self.request(Operation::Close(id))
+                let hud = self.hide_hud();
+                let next = if self.close_after_audio.take().is_some() {
+                    self.request(Operation::Close)
                 } else {
                     self.reload_selected()
+                };
+                Task::batch([hud, next])
+            }
+            Message::RecoverRecordings => {
+                if self.locked() || self.cloud_busy {
+                    return Task::none();
+                }
+                let Some(db) = self.db() else {
+                    return Task::none();
+                };
+                self.operation_busy = true;
+                Task::perform(
+                    recording::worker(move || screen::recover(&db)),
+                    Message::RecordingsRecovered,
+                )
+            }
+            Message::RecordingsRecovered(result) => {
+                self.operation_busy = false;
+                match result {
+                    Ok(entries) => {
+                        self.recovery = entries;
+                        self.reload_selected()
+                    }
+                    Err(error) => {
+                        self.fail(error);
+                        Task::none()
+                    }
                 }
             }
             Message::Mic(v) => {
@@ -1560,10 +2157,40 @@ impl App {
                 Task::none()
             }
             Message::ToggleLive(enabled) => {
+                if enabled && self.speech_local && !(self.speech_helper && self.speech_model) {
+                    return Task::none();
+                }
                 self.live_enabled = enabled;
                 if enabled {
                     self.live_cursor = self.position;
                     self.live_retry = Instant::now();
+                }
+                Task::none()
+            }
+            Message::ChooseSpeech(local) => {
+                if self.live_busy {
+                    return Task::none();
+                }
+                self.speech_local = local;
+                self.live_enabled = false;
+                self.live_cursor = self.position;
+                Task::none()
+            }
+            Message::DownloadSpeechModel => {
+                if self.speech_downloading || !self.speech_helper || self.locked() {
+                    return Task::none();
+                }
+                let Some(db) = self.db() else {
+                    return Task::none();
+                };
+                self.speech_downloading = true;
+                Task::perform(speech::download_model(db), Message::SpeechModelDownloaded)
+            }
+            Message::SpeechModelDownloaded(result) => {
+                self.speech_downloading = false;
+                match result {
+                    Ok(()) => self.speech_model = true,
+                    Err(error) => self.fail(error),
                 }
                 Task::none()
             }
@@ -1592,7 +2219,7 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        if error.is_auth_or_config() {
+                        if self.speech_local || error.is_auth_or_config() {
                             self.live_enabled = false;
                         }
                         self.live_retry = Instant::now() + Duration::from_secs(10);
@@ -1604,12 +2231,24 @@ impl App {
             Message::ChooseClip(index) => {
                 if !self.playback_busy {
                     self.playback = None;
+                    self.video_frame = None;
+                    self.waveform = None;
                     self.clip = index;
                     self.position = 0;
                 }
                 Task::none()
             }
             Message::Seek(ms) => {
+                if self.audio_status.is_some() || self.audio_busy {
+                    return Task::none();
+                }
+                let duration = self.selected.as_ref().map_or(0, |meeting| {
+                    meeting
+                        .recordings
+                        .get(self.clip)
+                        .map_or(meeting.card.duration_ms, |clip| clip.duration_ms)
+                });
+                let ms = ms.min(duration);
                 self.position = ms;
                 if let Some(player) = &self.playback {
                     if let Err(error) = player.send(loopin_core::playback::Command::Seek(ms)) {
@@ -1618,9 +2257,32 @@ impl App {
                 }
                 Task::none()
             }
+            Message::SeekRecording(recording, ms) => {
+                if self.audio_status.is_some() || self.audio_busy || self.playback_busy {
+                    return Task::none();
+                }
+                if let Some(id) = recording {
+                    if let Some(index) = self.selected.as_ref().and_then(|meeting| {
+                        meeting.recordings.iter().position(|clip| clip.id == id)
+                    }) {
+                        if index != self.clip {
+                            let _ = self.update(Message::ChooseClip(index));
+                        }
+                    }
+                }
+                let _ = self.update(Message::Seek(ms));
+                if let Some(player) = &self.playback {
+                    if let Err(error) = player.send(loopin_core::playback::Command::Play) {
+                        self.fail(error);
+                    }
+                    Task::none()
+                } else {
+                    self.update(Message::TogglePlayback)
+                }
+            }
             Message::MarkdownLink(uri) => {
-                if let Some(ms) = parse_timestamp(&uri.to_string()) {
-                    self.update(Message::Seek(ms))
+                if let Some(ms) = loopin_core::notes::parse_timestamp(&uri.to_string()) {
+                    self.update(Message::SeekRecording(None, ms))
                 } else {
                     Task::none()
                 }
@@ -1647,19 +2309,23 @@ impl App {
                     self.fail(ErrorKey::NotFound.into());
                     return Task::none();
                 };
-                if matches!(
-                    media.mime,
-                    MediaMime::VideoWebm
-                        | MediaMime::VideoMp4
-                        | MediaMime::VideoQuicktime
-                        | MediaMime::AudioWebm
-                ) {
-                    return self.update(Message::OpenMedia(path));
-                }
+                let mime = media.mime;
+                let duration = meeting
+                    .recordings
+                    .get(self.clip)
+                    .map_or(meeting.card.duration_ms, |clip| clip.duration_ms);
+                self.video_frame = None;
                 self.playback_busy = true;
                 let position = self.position;
                 Task::perform(
-                    loopin_core::playback::Playback::start(db, path.into(), position),
+                    loopin_core::playback::Playback::start(
+                        db,
+                        path.into(),
+                        mime,
+                        position,
+                        duration,
+                        self.playback_speed,
+                    ),
                     Message::PlaybackStarted,
                 )
             }
@@ -1669,6 +2335,10 @@ impl App {
                     Ok(player) => self.playback = Some(player),
                     Err(e) => self.fail(e),
                 }
+                Task::none()
+            }
+            Message::ToggleVideo => {
+                self.show_video = !self.show_video;
                 Task::none()
             }
             Message::PlaybackSpeed(speed) => {
@@ -1681,6 +2351,9 @@ impl App {
                 Task::none()
             }
             Message::Close(id) => {
+                if self.hud_window == Some(id) {
+                    return self.hide_hud();
+                }
                 if self.audio_status.is_some() {
                     self.close_after_audio = Some(id);
                     self.dialog = Some(Dialog::CloseRecording);
@@ -1689,19 +2362,24 @@ impl App {
                     self.fail(ErrorKey::Busy.into());
                     Task::none()
                 } else {
-                    self.request(Operation::Close(id))
+                    self.request(Operation::Close)
                 }
             }
-            Message::Event(event) => self.handle_event(event),
+            Message::Event(event, id) => {
+                if matches!(event, Event::Window(window::Event::Focused)) {
+                    self.focused_window = id;
+                }
+                self.handle_event(event)
+            }
             Message::Tick => self.tick(),
         }
     }
 
-    fn start_audio(&mut self) -> Task<Message> {
+    fn start_audio(&mut self, source: Option<screen::Source>) -> Task<Message> {
         let (Some(db), Some(meeting)) = (self.db(), self.selected.as_ref()) else {
             return Task::none();
         };
-        if self.audio_busy || self.audio_status.is_some() {
+        if self.audio_busy || self.audio_status.is_some() || self.playback_busy {
             return Task::none();
         }
         let input = StartWasapiInput {
@@ -1712,7 +2390,16 @@ impl App {
         };
         let audio = self.audio.clone();
         let queue = self.audio_events.clone();
+        let screen = self.screen.clone();
+        self.screen_source = source.clone();
+        let preview = Arc::new(Mutex::new(None));
+        self.capture_preview = source.as_ref().map(|_| preview.clone());
+        self.screen_failed = Arc::new(AtomicBool::new(false));
+        let failed = self.screen_failed.clone();
+        let mic_gain = if self.mic { self.mic_gain } else { 0. };
+        let system_gain = if self.loopback { self.system_gain } else { 0. };
         self.playback = None;
+        self.video_frame = None;
         self.live_cursor = 0;
         self.live_retry = Instant::now();
         self.audio_busy = true;
@@ -1731,7 +2418,30 @@ impl App {
                         queue.push_back(event)
                     }
                 });
-                let native = wasapi::start(events, db, input).await?;
+                let native = if let Some(source) = source {
+                    let session = input.session_id.clone();
+                    let capture =
+                        screen::Screen::start(db.clone(), session.clone(), source, preview, failed)
+                            .await?;
+                    let native = match wasapi::start_screen_audio(events, db.clone(), input).await {
+                        Ok(native) => native,
+                        Err(error) => {
+                            let _ = capture.stop().await;
+                            let _ = screen::discard_video(&db, &session);
+                            return Err(error);
+                        }
+                    };
+                    if let Err(error) = capture.pause(false).await {
+                        native.stop().await;
+                        let _ = capture.stop().await;
+                        return Err(error);
+                    }
+                    *screen.lock().await = Some(capture);
+                    native
+                } else {
+                    wasapi::start(events, db, input).await?
+                };
+                let _ = native.gain(mic_gain, system_gain);
                 let info = native.start.clone();
                 *guard = Some(native);
                 Ok(info)
@@ -1744,11 +2454,17 @@ impl App {
             return Task::none();
         };
         let audio = self.audio.clone();
+        let screen = self.screen.clone();
         self.audio_busy = true;
         Task::perform(
             async move {
                 let native = audio.lock().await.take().ok_or(ErrorKey::NotFound)?;
                 let session = native.input.session_id.clone();
+                if let Some(capture) = screen.lock().await.take() {
+                    native.stop().await;
+                    let _ = capture.stop().await;
+                    return recording::worker(move || screen::finish(&db, &session)).await;
+                }
                 native.stop().await;
                 recording::worker(move || {
                     let journal = db.run_blocking(|c, _| recording::Journal::read(c, &session))?;
@@ -1815,6 +2531,13 @@ impl App {
                     self.update(Message::AuthRefresh)
                 }
             }
+            Event::Keyboard(keyboard::Event::KeyPressed { key, .. })
+                if !self.composing
+                    && self.dialog.is_some()
+                    && key.as_ref() == keyboard::Key::Named(keyboard::key::Named::Escape) =>
+            {
+                self.update(Message::CloseDialog)
+            }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
                 if !self.composing && self.dialog.is_none() && modifiers.command() =>
             {
@@ -1833,6 +2556,13 @@ impl App {
         }
     }
     fn tick(&mut self) -> Task<Message> {
+        if matches!(self.updater_status, UpdaterStatus::Downloading) {
+            self.update_percent = self.update_progress.load(Ordering::Acquire);
+            if self.update_percent == updater::INSTALLING {
+                self.updater_status = UpdaterStatus::Installing;
+                self.update_percent = 100;
+            }
+        }
         let events = self
             .events
             .lock()
@@ -1878,14 +2608,44 @@ impl App {
         }
         if let Some(playback) = &self.playback {
             self.position = playback.position();
+            if let Some(waveform) = playback.take_waveform() {
+                self.waveform = Some(waveform);
+            }
+            if let Some(frame) = playback.take_frame() {
+                self.video_frame = Some(iced::widget::image::Handle::from_rgba(
+                    frame.width,
+                    frame.height,
+                    frame.pixels,
+                ));
+            }
             let failed = playback.take_error();
             if playback.finished() {
                 self.playback = None;
+                self.video_frame = None;
                 self.position = 0;
             }
             if failed {
                 self.fail(ErrorKey::UnsupportedMedia.into());
             }
+        }
+        if let Some(preview) = &self.capture_preview {
+            if let Ok(mut preview) = preview.lock() {
+                if let Some(frame) = preview.take() {
+                    self.screen_preview = Some(iced::widget::image::Handle::from_rgba(
+                        frame.width,
+                        frame.height,
+                        frame.pixels,
+                    ));
+                }
+            }
+        }
+        if self.screen_source.is_some()
+            && self.audio_status.is_some()
+            && !self.audio_busy
+            && self.screen_failed.load(Ordering::Acquire)
+        {
+            self.fail(ErrorKey::CaptureInterrupted.into());
+            return self.stop_audio();
         }
         let live = self.live_task();
         let save = if self.dirty()
@@ -1921,33 +2681,45 @@ impl App {
         let meeting_id = meeting.card.id.clone();
         let language = meeting.card.spoken_language;
         let cursor = self.live_cursor;
+        let local = self.speech_local;
         self.live_busy = true;
         Task::perform(
             async move {
-                let result=ai_client::transcribe_live_wasapi(services.clone(),Some(json!({"meetingId":meeting_id,"sessionId":session_id,"fromMs":cursor,"minMs":4500,"language":language}))).await?;
-                let speaker = match language {
-                    SpokenLanguage::ViVn => UiLanguage::Vi,
-                    SpokenLanguage::EnUs => UiLanguage::En,
-                    SpokenLanguage::JaJp => UiLanguage::Ja,
-                };
-                let segments = result
-                    .segments
-                    .into_iter()
-                    .map(|s| LiveSegmentInput {
-                        id: s.id,
-                        start_ms: s.start_ms,
-                        end_ms: s.end_ms,
-                        text: s.text,
-                        language: match s.language {
-                            SegmentLanguage::Vi => UiLanguage::Vi,
-                            SegmentLanguage::En => UiLanguage::En,
-                            SegmentLanguage::Ja => UiLanguage::Ja,
-                            SegmentLanguage::Und => speaker,
-                        },
-                        recording_id: Some(session_id.clone()),
-                        translated_text: s.translated_text,
+                let (next_ms, segments) = if local {
+                    let db = services.db().clone();
+                    let meeting = meeting_id.clone();
+                    let session = session_id.clone();
+                    recording::worker(move || {
+                        speech::transcribe_live(&db, &meeting, &session, cursor, language)
                     })
-                    .collect::<Vec<_>>();
+                    .await?
+                } else {
+                    let result=ai_client::transcribe_live_wasapi(services.clone(),Some(json!({"meetingId":meeting_id,"sessionId":session_id,"fromMs":cursor,"minMs":4500,"language":language}))).await?;
+                    let speaker = match language {
+                        SpokenLanguage::ViVn => UiLanguage::Vi,
+                        SpokenLanguage::EnUs => UiLanguage::En,
+                        SpokenLanguage::JaJp => UiLanguage::Ja,
+                    };
+                    let segments = result
+                        .segments
+                        .into_iter()
+                        .map(|s| LiveSegmentInput {
+                            id: s.id,
+                            start_ms: s.start_ms,
+                            end_ms: s.end_ms,
+                            text: s.text,
+                            language: match s.language {
+                                SegmentLanguage::Vi => UiLanguage::Vi,
+                                SegmentLanguage::En => UiLanguage::En,
+                                SegmentLanguage::Ja => UiLanguage::Ja,
+                                SegmentLanguage::Und => speaker,
+                            },
+                            recording_id: Some(session_id.clone()),
+                            translated_text: s.translated_text,
+                        })
+                        .collect::<Vec<_>>();
+                    (result.next_ms, segments)
+                };
                 let mut saved = Vec::new();
                 for chunk in segments.chunks(100) {
                     let input = SaveSegmentsInput {
@@ -1961,7 +2733,7 @@ impl App {
                             .await?,
                     );
                 }
-                Ok((session_id, result.next_ms, saved))
+                Ok((session_id, next_ms, saved))
             },
             Message::LiveTranscribed,
         )
@@ -1979,18 +2751,5 @@ pub fn timestamp(ms: u64) -> String {
         )
     } else {
         format!("{:02}:{:02}", seconds / 60, seconds % 60)
-    }
-}
-fn parse_timestamp(text: &str) -> Option<u64> {
-    let text = text.trim_matches(|c| c == '[' || c == ']');
-    let parts = text
-        .split(':')
-        .map(str::parse::<u64>)
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .ok()?;
-    match parts.as_slice() {
-        [m, s] if *s < 60 => Some((m * 60 + s) * 1000),
-        [h, m, s] if *m < 60 && *s < 60 => Some((h * 3600 + m * 60 + s) * 1000),
-        _ => None,
     }
 }

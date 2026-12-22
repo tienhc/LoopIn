@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "LoopIn は会議の音声を録音し、文字起こしを作成するためにマイクを使用します。";
+"NSAudioCaptureUsageDescription" = "LoopIn は会議の双方の音声を記録するためにシステム音声を収録します。";
+"NSScreenCaptureUsageDescription" = "LoopIn は録画開始時に選択した画面またはウィンドウを記録します。";

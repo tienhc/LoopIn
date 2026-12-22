@@ -262,6 +262,7 @@ struct Mixer {
     last_reopen: [Option<Instant>; 2],
     requested: [bool; 2],
     gain: [f32; 2],
+    allow_silence: bool,
 }
 
 impl Mixer {
@@ -336,7 +337,7 @@ impl Mixer {
             }
         }
         let available = self.sources.iter().flatten().count();
-        if available == 0 {
+        if available == 0 && !self.allow_silence {
             return Err(ErrorKey::CaptureInterrupted.into());
         }
         let (mic, loopback) = (self.sources[0].is_some(), self.sources[1].is_some());
@@ -449,6 +450,24 @@ impl Mixer {
 }
 
 pub async fn start(events: EventSink, db: Database, input: StartWasapiInput) -> Result<Native> {
+    start_mixer(events, db, input, false).await
+}
+
+#[cfg(feature = "native-screen")]
+pub async fn start_screen_audio(
+    events: EventSink,
+    db: Database,
+    input: StartWasapiInput,
+) -> Result<Native> {
+    start_mixer(events, db, input, true).await
+}
+
+async fn start_mixer(
+    events: EventSink,
+    db: Database,
+    input: StartWasapiInput,
+    allow_silence: bool,
+) -> Result<Native> {
     let (control, receiver) = mpsc::channel();
     let (started, ready) = oneshot::channel();
     let (done, completed) = oneshot::channel();
@@ -472,7 +491,7 @@ pub async fn start(events: EventSink, db: Database, input: StartWasapiInput) -> 
                     .loopback
                     .then(|| Source::open(&host, true, &admission))
                     .flatten();
-                if mic.is_none() && loopback.is_none() {
+                if mic.is_none() && loopback.is_none() && !allow_silence {
                     return Err(ErrorKey::CaptureUnavailable.into());
                 }
                 let journal = Journal::new(
@@ -533,6 +552,7 @@ pub async fn start(events: EventSink, db: Database, input: StartWasapiInput) -> 
                     last_reopen,
                     requested: [request.mic, request.loopback],
                     gain: [1.; 2],
+                    allow_silence,
                 })
             };
             match build() {

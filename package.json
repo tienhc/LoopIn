@@ -1,6 +1,6 @@
 {
   "name": "loopin",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "dev:web": "vite --config vite.web.config.ts",
     "build:web": "tsc -p tsconfig.web.json --noEmit && vite build --config vite.web.config.ts",
     "build:macos": "tauri build --target universal-apple-darwin --bundles app,dmg",
+    "package:native": "node scripts/package-native.mjs",
     "preview:web": "vite preview --config vite.web.config.ts",
     "test": "vitest run",
     "tauri": "tauri"

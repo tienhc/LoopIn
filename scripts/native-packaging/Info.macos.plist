@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>LoopIn uses your microphone to record meeting audio and generate transcripts.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>LoopIn captures system audio so both sides of your meetings are recorded.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>LoopIn records your selected screen or window when you start screen capture.</string>
+</dict>
+</plist>

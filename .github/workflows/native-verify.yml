@@ -27,5 +27,15 @@ jobs:
         run: cargo check --workspace --all-targets --locked
       - name: Run native and shared service tests
         run: cargo test --workspace --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install FFmpeg for synthetic media tests
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check imageio-ffmpeg==0.6.0
+          python -c "import imageio_ffmpeg; print('LOOPIN_FFMPEG=' + imageio_ffmpeg.get_ffmpeg_exe())" >> "$GITHUB_ENV"
+      - name: Verify WebM encoding, recovery, and video decoding
+        run: cargo test --workspace --locked -- --ignored --skip chromium_screen_and_audio_fixtures --skip recognizes_a_local_audio_fixture --skip captures_fixture_window --skip verifies_signed_release_fixture
       - name: Build native release without the headless control feature
         run: cargo build --workspace --release --locked

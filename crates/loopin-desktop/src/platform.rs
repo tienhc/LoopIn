@@ -4,6 +4,14 @@ use loopin_core::{
 };
 use std::path::Path;
 
+pub fn app_icon() -> Option<iced::window::Icon> {
+    let pixels = image::load_from_memory(include_bytes!("../assets/app/icon.png"))
+        .ok()?
+        .into_rgba8();
+    let (width, height) = pixels.dimensions();
+    iced::window::icon::from_rgba(pixels.into_raw(), width, height).ok()
+}
+
 pub fn open_storage(database: &Database, recording: Option<&str>) -> Result<()> {
     let directory = if cfg!(target_os = "macos") {
         database.recordings_dir()

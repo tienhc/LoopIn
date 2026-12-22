@@ -1,12 +1,13 @@
 use crate::{
-    app::{timestamp, App, Dialog, Message, Operation, SecretText},
+    app::{timestamp, App, Dialog, Message, Operation, RecorderMode, SecretText, UpdaterStatus},
     theme,
+    visual_notes::NoteMode,
 };
 use iced::{
     border, color,
     widget::{
-        button, checkbox, column, container, markdown, opaque, progress_bar, row, rule, scrollable,
-        slider, space, stack, svg, text, text_editor, text_input, tooltip,
+        button, checkbox, column, container, markdown, opaque, progress_bar, responsive, row, rule,
+        scrollable, slider, space, stack, svg, text, text_editor, text_input, tooltip,
     },
     Center, Color, Element, Fill, Font, Length, Theme,
 };
@@ -140,6 +141,134 @@ fn icon_button<'a>(
         tooltip::Position::Bottom,
     )
     .into()
+}
+
+pub fn window_view(app: &App, id: iced::window::Id) -> Element<'_, Message> {
+    if app.hud_window == Some(id) {
+        recording_hud(app)
+    } else {
+        view(app)
+    }
+}
+
+fn recording_hud(app: &App) -> Element<'_, Message> {
+    let paused = app
+        .audio_status
+        .as_ref()
+        .is_some_and(|status| status.session.state == SessionState::Paused);
+    let grip = iced::widget::mouse_area(icon("audio")).on_press(Message::DragHud);
+    let mut body = column![
+        row![
+            grip,
+            label(timestamp(app.position)).font(Font::MONOSPACE),
+            icon_button(
+                app.t(if paused {
+                    Key::RecorderResume
+                } else {
+                    Key::RecorderPause
+                }),
+                if paused { "play" } else { "pause" },
+                (!app.audio_busy).then_some(Message::PauseAudio)
+            ),
+            icon_button(
+                app.t(Key::RecorderStop),
+                "stop",
+                (!app.audio_busy).then_some(Message::StopAudio)
+            ),
+            icon_button(
+                app.t(Key::RecorderMic),
+                "mic",
+                (!app.audio_busy).then_some(Message::Mic(!app.mic))
+            ),
+            icon_button(
+                app.t(Key::RecorderSystemAudio),
+                "audio",
+                (!app.audio_busy).then_some(Message::Loopback(!app.loopback))
+            ),
+            icon_button(
+                app.t(Key::RecorderHudNotes),
+                "file",
+                Some(Message::ToggleHudNotes)
+            ),
+            icon_button(
+                app.t(Key::RecorderHudOpenMain),
+                "expand",
+                Some(Message::OpenMain)
+            ),
+            icon_button(
+                app.t(Key::RecorderHudHide),
+                "close",
+                Some(Message::ToggleHud)
+            ),
+        ]
+        .align_y(Center)
+        .spacing(3),
+        row![
+            muted(app.t(if app.screen_source.is_some() {
+                Key::RecorderHudScreen
+            } else {
+                Key::RecorderHudAudio
+            })),
+            space::horizontal(),
+            progress_bar(
+                0.0..=1.0,
+                app.levels
+                    .as_ref()
+                    .and_then(|level| level.mic_rms)
+                    .unwrap_or(0.0)
+            )
+            .length(65),
+            progress_bar(
+                0.0..=1.0,
+                app.levels
+                    .as_ref()
+                    .and_then(|level| level.loopback_rms)
+                    .unwrap_or(0.0)
+            )
+            .length(65)
+        ]
+        .align_y(Center)
+        .spacing(6)
+    ]
+    .spacing(8);
+    if app.hud_expanded {
+        body = body.push(
+            row![
+                icon_button(
+                    app.t(Key::NoteEditorInsertTimestamp),
+                    "clock",
+                    Some(Message::Insert(format!("[{}]", timestamp(app.position))))
+                ),
+                icon_button(
+                    app.t(Key::BookmarksShortcut),
+                    "bookmark",
+                    Some(Message::Operation(Operation::Bookmark))
+                ),
+            ]
+            .spacing(4),
+        );
+        body = body.push(
+            text_editor(&app.editor)
+                .placeholder(app.t(Key::NoteEditorPlaceholder))
+                .on_action(Message::Edit)
+                .key_binding(move |key| match text_editor::Binding::from_key_press(key) {
+                    Some(text_editor::Binding::Paste) if app.composing => None,
+                    Some(text_editor::Binding::Paste) => {
+                        Some(text_editor::Binding::Custom(Message::PasteNoteContent))
+                    }
+                    binding => binding,
+                })
+                .height(Fill)
+                .padding(6)
+                .size(14),
+        );
+    }
+    container(body)
+        .width(Fill)
+        .height(Fill)
+        .padding(9)
+        .style(panel_style)
+        .into()
 }
 fn panel_style(theme: &Theme) -> container::Style {
     container::Style {
@@ -385,7 +514,14 @@ fn language_button<'a>(app: &App, lang: UiLanguage, key: Key) -> Element<'a, Mes
         .into()
 }
 
-fn workspace(app: &App) -> Element<'_, Message> {
+fn workspace_toolbar(app: &App, compact: bool) -> Element<'_, Message> {
+    let toolbar_action = |title, icon, message| {
+        if compact {
+            icon_button(title, icon, message)
+        } else {
+            action(title, icon, message)
+        }
+    };
     let mut top = row![].align_y(Center).spacing(7);
     if !app.sidebar {
         top = top.push(icon_button(
@@ -395,11 +531,13 @@ fn workspace(app: &App) -> Element<'_, Message> {
         ));
     }
     if let Some(meeting) = &app.selected {
-        top = top
-            .push(icon("file"))
-            .push(label(meeting.card.title.clone()).size(13))
-            .push(space::horizontal());
-        top = top.push(action(
+        top = top.push(icon("file")).push(
+            label(meeting.card.title.clone())
+                .size(13)
+                .width(Fill)
+                .wrapping(iced::widget::text::Wrapping::None),
+        );
+        top = top.push(toolbar_action(
             app.t(sync_key(meeting.card.sync_status)),
             "disk",
             Some(Message::OpenStorage(
@@ -407,7 +545,7 @@ fn workspace(app: &App) -> Element<'_, Message> {
             )),
         ));
         let logged = matches!(app.auth, AuthState::SignedIn { .. });
-        top = top.push(action(
+        top = top.push(toolbar_action(
             app.t(if logged {
                 Key::DriveSyncSyncNow
             } else {
@@ -421,24 +559,32 @@ fn workspace(app: &App) -> Element<'_, Message> {
             }),
         ));
         top = top
-            .push(action(
+            .push(toolbar_action(
                 app.t(Key::WorkspaceToggleAi),
                 "ai",
                 Some(Message::ToggleAi),
             ))
-            .push(action(
+            .push(toolbar_action(
                 app.t(Key::WorkspaceToggleInspector),
                 "inspector",
                 Some(Message::ToggleInspector),
             ))
-            .push(action(
+            .push(toolbar_action(
                 app.t(Key::ExportTitle),
                 "export",
                 (!app.locked()).then_some(Message::OpenExport),
             ));
     }
+    container(top.width(Fill).height(Fill))
+        .padding([8, 14])
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn workspace(app: &App) -> Element<'_, Message> {
     let mut page = column![
-        container(top).padding([8, 14]).width(Fill),
+        responsive(move |size| workspace_toolbar(app, size.width < 900.0)).height(48),
         rule::horizontal(1).style(line_style)
     ]
     .width(Fill)
@@ -453,6 +599,41 @@ fn workspace(app: &App) -> Element<'_, Message> {
     }
     if let Some(notice) = &app.notice {
         page = page.push(container(muted(notice.clone())).padding(8));
+    }
+    for recovery in &app.recovery {
+        match recovery {
+            loopin_core::recording::RecoveryEntry::Recovered { saved, .. } => {
+                page = page.push(
+                    container(muted(
+                        app.t(Key::RecorderRecovered)
+                            .replace("{title}", &saved.meeting.title),
+                    ))
+                    .padding(8),
+                );
+            }
+            loopin_core::recording::RecoveryEntry::Failed { error, .. } => {
+                page = page.push(
+                    container(
+                        row![
+                            column![
+                                label(app.t(Key::RecorderRecoveryFailed)),
+                                muted(i18n_error(app, error))
+                            ],
+                            button(label(app.t(Key::RecorderRetryRecovery)))
+                                .style(flat)
+                                .on_press_maybe(
+                                    (!app.locked() && !app.cloud_busy)
+                                        .then_some(Message::RecoverRecordings)
+                                )
+                        ]
+                        .spacing(12)
+                        .align_y(Center),
+                    )
+                    .padding(8),
+                );
+            }
+            _ => {}
+        }
     }
     if let Some(percent) = app.progress {
         page = page.push(progress_bar(0.0..=100., percent as f32));
@@ -512,11 +693,216 @@ fn i18n_error(app: &App, error: &IpcError) -> &'static str {
     loopin_core::i18n::error(app.language(), error)
 }
 
+struct NoteViewer<'a> {
+    app: &'a App,
+    tasks: &'a [usize],
+    task_cursor: std::cell::Cell<usize>,
+}
+impl<'a> NoteViewer<'a> {
+    fn new(app: &'a App, tasks: &'a [usize]) -> Self {
+        Self {
+            app,
+            tasks,
+            task_cursor: std::cell::Cell::new(0),
+        }
+    }
+    fn task(&self, done: bool) -> Element<'a, Message> {
+        let index = self.task_cursor.get();
+        self.task_cursor.set(index + 1);
+        let marker = self
+            .tasks
+            .get(index)
+            .copied()
+            .filter(|_| !self.app.composing && !self.app.operation_busy);
+        checkbox(done)
+            .on_toggle_maybe(
+                marker.map(|offset| move |value| Message::ToggleNoteTask(offset, value)),
+            )
+            .into()
+    }
+}
+impl<'a> markdown::Viewer<'a, Message> for NoteViewer<'a> {
+    fn on_link_click(uri: markdown::Uri) -> Message {
+        Message::MarkdownLink(uri)
+    }
+
+    fn image(
+        &self,
+        settings: markdown::Settings,
+        url: &'a markdown::Uri,
+        _title: &'a str,
+        alt: &markdown::Text,
+    ) -> Element<'a, Message> {
+        if let Some(image) = self.app.note_images.get(&url.to_string()) {
+            return iced::widget::image(image.clone())
+                .width(Fill)
+                .height(Length::Shrink)
+                .content_fit(iced::ContentFit::Contain)
+                .into();
+        }
+        iced::widget::rich_text(alt.spans(settings.style))
+            .on_link_click(Message::MarkdownLink)
+            .into()
+    }
+
+    fn unordered_list(
+        &self,
+        settings: markdown::Settings,
+        bullets: &'a [markdown::Bullet],
+    ) -> Element<'a, Message> {
+        column(bullets.iter().map(|bullet| {
+            let (marker, items) = match bullet {
+                markdown::Bullet::Point { items } => (label("•").into(), items),
+                markdown::Bullet::Task { done, items } => (self.task(*done), items),
+            };
+            row![marker, markdown::view_with(items, settings, self)]
+                .spacing(7)
+                .into()
+        }))
+        .spacing(5)
+        .padding([0, 8])
+        .into()
+    }
+
+    fn ordered_list(
+        &self,
+        settings: markdown::Settings,
+        start: u64,
+        bullets: &'a [markdown::Bullet],
+    ) -> Element<'a, Message> {
+        column(bullets.iter().enumerate().map(|(index, bullet)| {
+            let (marker, items) = match bullet {
+                markdown::Bullet::Point { items } => {
+                    (label(format!("{}.", start + index as u64)).into(), items)
+                }
+                markdown::Bullet::Task { done, items } => (self.task(*done), items),
+            };
+            row![marker, markdown::view_with(items, settings, self)]
+                .spacing(7)
+                .into()
+        }))
+        .spacing(5)
+        .padding([0, 8])
+        .into()
+    }
+}
+
+fn visual_editor(app: &App) -> Element<'_, Message> {
+    let mut blocks = column![].spacing(8).width(Fill);
+    for (index, block) in app.visual_notes.blocks.iter().enumerate() {
+        if let Some(active) = app
+            .visual_notes
+            .active
+            .as_ref()
+            .filter(|active| active.index == index)
+        {
+            let editable = text_editor(&active.content)
+                .id("note-block-editor")
+                .placeholder(app.t(Key::NoteEditorBlockPlaceholder))
+                .on_action(Message::EditBlock)
+                .key_binding(move |key| match text_editor::Binding::from_key_press(key) {
+                    Some(text_editor::Binding::Paste) if app.composing => None,
+                    Some(text_editor::Binding::Paste) => {
+                        Some(text_editor::Binding::Custom(Message::PasteNoteContent))
+                    }
+                    binding => binding,
+                })
+                .height(Length::Fixed(
+                    (active.content.line_count() as f32 * 24.0 + 30.0).clamp(86.0, 260.0),
+                ))
+                .size(15)
+                .padding(8);
+            let move_up = tooltip(
+                button(label("↑")).style(flat).on_press_maybe(
+                    (index > 0 && !app.composing).then_some(Message::MoveBlock(index, true)),
+                ),
+                app.t(Key::NoteEditorMoveUp),
+                tooltip::Position::Bottom,
+            );
+            let move_down = tooltip(
+                button(label("↓")).style(flat).on_press_maybe(
+                    (index + 1 < app.visual_notes.blocks.len() && !app.composing)
+                        .then_some(Message::MoveBlock(index, false)),
+                ),
+                app.t(Key::NoteEditorMoveDown),
+                tooltip::Position::Bottom,
+            );
+            blocks = blocks.push(
+                container(
+                    column![
+                        editable,
+                        row![
+                            move_up,
+                            move_down,
+                            icon_button(
+                                app.t(Key::NoteEditorDeleteBlock),
+                                "trash",
+                                (!app.composing).then_some(Message::RemoveBlock(index))
+                            ),
+                            space::horizontal(),
+                            action(
+                                app.t(Key::CommonSave),
+                                "file",
+                                (!app.composing).then_some(Message::FinishBlock)
+                            )
+                        ]
+                        .align_y(Center)
+                        .spacing(3)
+                    ]
+                    .spacing(4),
+                )
+                .padding(6)
+                .width(Fill)
+                .style(panel_style),
+            );
+        } else {
+            blocks = blocks.push(
+                row![
+                    container(icon_button(
+                        app.t(Key::NoteEditorEditBlock),
+                        "file",
+                        (!app.composing && !app.operation_busy)
+                            .then_some(Message::BeginBlock(index))
+                    ))
+                    .id(format!("note-block-{index}")),
+                    container(markdown::view_with(
+                        &block.preview,
+                        markdown::Settings::from(app.theme()),
+                        &NoteViewer::new(app, &block.tasks)
+                    ))
+                    .width(Fill)
+                    .padding([4, 0]),
+                ]
+                .spacing(5)
+                .align_y(iced::Alignment::Start),
+            );
+        }
+    }
+    blocks = blocks.push(action(
+        app.t(Key::NoteEditorAddBlock),
+        "plus",
+        (!app.composing && !app.operation_busy).then_some(Message::AddBlock),
+    ));
+    container(blocks).width(Fill).padding(8).into()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NoteFormat {
+    title: &'static str,
+    prefix: &'static str,
+    suffix: &'static str,
+}
+impl std::fmt::Display for NoteFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.title)
+    }
+}
+
 fn document(app: &App) -> Element<'_, Message> {
     let meeting = app.selected.as_ref().unwrap();
     let title = text_input(app.t(Key::NoteEditorTitle), &app.title)
         .size(30)
-        .padding(8)
+        .padding([5, 8])
         .on_input(Message::DraftTitle)
         .style(|theme, status| {
             let mut s = text_input::default(theme, status);
@@ -545,29 +931,72 @@ fn document(app: &App) -> Element<'_, Message> {
             .size(13)
             .padding(6)
     ]
-    .spacing(9);
+    .spacing(5);
     let mut doc = column![
         title,
         properties,
         rule::horizontal(1).style(line_style),
         recorder(app)
     ]
-    .spacing(18)
+    .spacing(12)
     .width(Fill)
     .max_width(850);
     if !meeting.recordings.is_empty() || meeting.media.is_some() {
         doc = doc.push(player(app));
     }
-    let toolbar = row![
-        action(
-            app.t(if app.preview_mode {
-                Key::NoteEditorEdit
-            } else {
-                Key::NoteEditorPreview
-            }),
-            "file",
-            Some(Message::TogglePreview)
+    let mut modes = row![].spacing(4).align_y(Center);
+    for (mode, key) in [
+        (NoteMode::Visual, Key::NoteEditorVisual),
+        (NoteMode::Markdown, Key::NoteEditorEdit),
+        (NoteMode::Preview, Key::NoteEditorPreview),
+    ] {
+        modes = modes.push(
+            button(label(app.t(key)))
+                .style(if app.note_mode == mode {
+                    selected
+                } else {
+                    flat
+                })
+                .on_press_maybe(
+                    (!app.composing && !app.operation_busy)
+                        .then_some(Message::ChangeNoteMode(mode)),
+                ),
+        );
+    }
+    modes = modes.push(space::horizontal()).push(action(
+        app.t(Key::CommonSave),
+        "file",
+        Some(Message::SaveDraft),
+    ));
+    let formats = [
+        (Key::NoteEditorHeading1, "# ", ""),
+        (Key::NoteEditorHeading2, "## ", ""),
+        (Key::NoteEditorHeading3, "### ", ""),
+        (Key::NoteEditorNumberedList, "\n1. ", ""),
+        (Key::NoteEditorQuote, "\n> ", ""),
+        (Key::NoteEditorStrikethrough, "~~", "~~"),
+        (Key::NoteEditorInlineCode, "`", "`"),
+        (Key::NoteEditorCodeBlock, "\n```\n", "\n```\n"),
+        (
+            Key::NoteEditorTable,
+            "\n|  |  |\n| --- | --- |\n|  |  |\n",
+            "",
         ),
+        (Key::NoteEditorDivider, "\n---\n", ""),
+    ]
+    .map(|(key, prefix, suffix)| NoteFormat {
+        title: app.t(key),
+        prefix,
+        suffix,
+    });
+    let toolbar = row![
+        iced::widget::pick_list(formats, None::<NoteFormat>, |format| Message::Format(
+            format.prefix.into(),
+            format.suffix.into()
+        ))
+        .placeholder(app.t(Key::NoteEditorParagraph))
+        .padding(6)
+        .text_size(13),
         icon_button(
             app.t(Key::NoteEditorBold),
             "bold",
@@ -589,12 +1018,15 @@ fn document(app: &App) -> Element<'_, Message> {
             Some(Message::Insert("\n- [ ] ".into()))
         ),
         icon_button(
+            app.t(Key::NoteEditorInsertImage),
+            "folder",
+            (!app.operation_busy && !app.composing).then_some(Message::PickNoteImage),
+        ),
+        icon_button(
             app.t(Key::NoteEditorInsertTimestamp),
             "clock",
             Some(Message::Insert(format!("[{}]", timestamp(app.position))))
         ),
-        space::horizontal(),
-        action(app.t(Key::CommonSave), "file", Some(Message::SaveDraft))
     ]
     .align_y(Center)
     .spacing(3);
@@ -620,12 +1052,17 @@ fn document(app: &App) -> Element<'_, Message> {
             Some(Message::Template(Key::TemplateContentProjectReview))
         )
     ]
-    .spacing(2);
-    let editor: Element<'_, Message> = if app.preview_mode {
-        container(
-            markdown::view(&app.preview, markdown::Settings::from(app.theme()))
-                .map(Message::MarkdownLink),
-        )
+    .spacing(2)
+    .wrap()
+    .vertical_spacing(4);
+    let editor: Element<'_, Message> = if app.note_mode == NoteMode::Visual {
+        visual_editor(app)
+    } else if app.note_mode == NoteMode::Preview {
+        container(markdown::view_with(
+            &app.preview,
+            markdown::Settings::from(app.theme()),
+            &NoteViewer::new(app, &[]),
+        ))
         .padding(10)
         .width(Fill)
         .into()
@@ -633,20 +1070,50 @@ fn document(app: &App) -> Element<'_, Message> {
         text_editor(&app.editor)
             .placeholder(app.t(Key::NoteEditorPlaceholder))
             .on_action(Message::Edit)
+            .key_binding(move |key| match text_editor::Binding::from_key_press(key) {
+                Some(text_editor::Binding::Paste) if app.composing => None,
+                Some(text_editor::Binding::Paste) => {
+                    Some(text_editor::Binding::Custom(Message::PasteNoteContent))
+                }
+                binding => binding,
+            })
             .height(350)
             .size(15)
             .padding(12)
             .into()
     };
-    doc = doc.push(column![toolbar, templates, editor].spacing(8));
+    doc = doc.push(column![modes, toolbar, templates, editor].spacing(8));
+    if app.note_mode == NoteMode::Markdown && !app.note_images.is_empty() {
+        let images = app
+            .note_image_refs
+            .iter()
+            .filter_map(|uri| app.note_images.get(uri))
+            .map(|image| {
+                iced::widget::image(image.clone())
+                    .width(100)
+                    .height(80)
+                    .content_fit(iced::ContentFit::Contain)
+                    .into()
+            })
+            .collect::<Vec<Element<'_, Message>>>();
+        doc = doc.push(
+            column![
+                muted(app.t(Key::NoteEditorAttachedImages)),
+                scrollable(row(images).spacing(8)).direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::new()
+                ))
+            ]
+            .spacing(6),
+        );
+    }
     if app.ai_open {
         doc = doc.push(ai_panel(app));
     }
-    container(doc).center_x(Fill).padding([28, 40]).into()
+    container(doc).center_x(Fill).padding([20, 40]).into()
 }
 
 fn recorder(app: &App) -> Element<'_, Message> {
-    let enabled = !app.audio_busy && app.audio_status.is_none();
+    let enabled = !app.audio_busy && !app.playback_busy && app.audio_status.is_none();
     let buttons = if let Some(status) = &app.audio_status {
         row![
             label(timestamp(
@@ -672,30 +1139,62 @@ fn recorder(app: &App) -> Element<'_, Message> {
                 app.t(Key::RecorderStop),
                 "stop",
                 (!app.audio_busy).then_some(Message::StopAudio)
+            ),
+            icon_button(
+                app.t(if app.hud_window.is_some() {
+                    Key::RecorderHudHide
+                } else {
+                    Key::RecorderHudShow
+                }),
+                "inspector",
+                Some(Message::ToggleHud)
             )
         ]
         .spacing(8)
         .align_y(Center)
     } else {
-        row![
-            action(
-                app.t(Key::RecorderAudio),
-                "mic",
-                enabled.then_some(Message::StartAudio)
+        let mut modes = row![].spacing(3).align_y(Center);
+        for (mode, key, symbol) in [
+            (RecorderMode::Screen, Key::RecorderScreen, "screen"),
+            (RecorderMode::Audio, Key::RecorderAudio, "mic"),
+            (RecorderMode::Import, Key::RecorderImportAudio, "folder"),
+        ] {
+            modes = modes.push(
+                button(
+                    row![icon(symbol), label(app.t(key)).size(12)]
+                        .spacing(4)
+                        .align_y(Center),
+                )
+                .style(if app.recorder_mode == mode {
+                    selected
+                } else {
+                    flat
+                })
+                .padding([6, 6])
+                .on_press_maybe(enabled.then_some(Message::ChooseRecorderMode(mode))),
+            );
+        }
+        let (key, start) = match app.recorder_mode {
+            RecorderMode::Screen => (Key::RecorderStart, Message::SelectScreen),
+            RecorderMode::Audio => (Key::RecorderStart, Message::StartAudio),
+            RecorderMode::Import => (
+                Key::RecorderImportAudio,
+                Message::Operation(Operation::Import),
             ),
-            action(
-                app.t(Key::RecorderScreen),
-                "screen",
-                enabled.then_some(Message::Done(Err(ErrorKey::CaptureUnavailable.into())))
-            ),
-            action(
-                app.t(Key::RecorderImportAudio),
-                "folder",
-                enabled.then_some(Message::Operation(Operation::Import))
+        };
+        modes.push(
+            button(
+                label(app.t(if app.audio_busy {
+                    Key::RecorderStarting
+                } else {
+                    key
+                }))
+                .size(13),
             )
-        ]
-        .spacing(8)
-        .align_y(Center)
+            .style(primary)
+            .padding([7, 10])
+            .on_press_maybe(enabled.then_some(start)),
+        )
     };
     let mic = app.levels.as_ref().and_then(|l| l.mic_rms).unwrap_or(0.);
     let system = app
@@ -703,37 +1202,132 @@ fn recorder(app: &App) -> Element<'_, Message> {
         .as_ref()
         .and_then(|l| l.loopback_rms)
         .unwrap_or(0.);
-    let levels = column![
-        row![
+    let levels = row![
+        column![
             checkbox(app.mic)
                 .label(app.t(Key::RecorderMic))
                 .on_toggle(Message::Mic)
-                .width(170),
-            slider(0.0..=1., app.mic_gain, Message::MicGain).step(0.01_f32),
-            progress_bar(0.0..=1., mic).length(70)
+                .size(14),
+            row![
+                slider(0.0..=1., app.mic_gain, Message::MicGain).step(0.01_f32),
+                progress_bar(0.0..=1., mic).length(46).girth(5)
+            ]
+            .align_y(Center)
+            .spacing(8)
         ]
-        .align_y(Center)
-        .spacing(12),
-        row![
+        .width(Fill)
+        .spacing(4),
+        column![
             checkbox(app.loopback)
                 .label(app.t(Key::RecorderSystemAudio))
                 .on_toggle(Message::Loopback)
-                .width(170),
-            slider(0.0..=1., app.system_gain, Message::SystemGain).step(0.01_f32),
-            progress_bar(0.0..=1., system).length(70)
+                .size(14),
+            row![
+                slider(0.0..=1., app.system_gain, Message::SystemGain).step(0.01_f32),
+                progress_bar(0.0..=1., system).length(46).girth(5)
+            ]
+            .align_y(Center)
+            .spacing(8)
         ]
-        .align_y(Center)
-        .spacing(12)
+        .width(Fill)
+        .spacing(4)
     ]
-    .spacing(9);
-    let live = column![
-        checkbox(app.live_enabled)
-            .label(app.t(Key::TranscriptLive))
-            .on_toggle(Message::ToggleLive),
-        muted(app.t(Key::TranscriptConsent))
+    .spacing(18);
+    let speech_modes = row![
+        button(label(app.t(Key::SpeechOffline)))
+            .style(if app.speech_local { selected } else { flat })
+            .on_press_maybe((!app.live_busy).then_some(Message::ChooseSpeech(true))),
+        button(label(app.t(Key::SpeechCloud)))
+            .style(if app.speech_local { flat } else { selected })
+            .on_press_maybe((!app.live_busy).then_some(Message::ChooseSpeech(false))),
+    ]
+    .spacing(5)
+    .wrap();
+    let speech_ready = !app.speech_local || (app.speech_helper && app.speech_model);
+    let mut live_controls = row![
+        tooltip(
+            checkbox(app.live_enabled)
+                .label(app.t(Key::TranscriptLive))
+                .on_toggle_maybe(speech_ready.then_some(Message::ToggleLive))
+                .size(14),
+            app.t(if app.speech_local {
+                Key::SpeechOfflineDescription
+            } else {
+                Key::TranscriptConsent
+            }),
+            tooltip::Position::Bottom
+        ),
+        icon_button(
+            app.t(Key::RecorderAudioOptions),
+            "settings",
+            Some(Message::ToggleRecorderOptions)
+        )
+    ]
+    .spacing(4)
+    .align_y(Center);
+    if app.speech_local && app.speech_helper && !app.speech_model {
+        live_controls = live_controls.push(action(
+            app.t(if app.speech_downloading {
+                Key::SpeechDownloading
+            } else {
+                Key::SpeechDownloadModel
+            }),
+            "export",
+            (!app.speech_downloading && !app.locked()).then_some(Message::DownloadSpeechModel),
+        ));
+    }
+    let mut live = column![
+        speech_modes,
+        muted(app.t(if app.speech_local {
+            Key::SpeechOfflineDescription
+        } else {
+            Key::TranscriptConsent
+        }))
     ]
     .spacing(4);
-    container(column![buttons, levels, live].spacing(12).padding(12))
+    if app.speech_local {
+        if !app.speech_helper {
+            live = live.push(muted(app.t(Key::SpeechHelperMissing)));
+        }
+    }
+    let mut body = column![buttons.wrap().vertical_spacing(5)].spacing(8);
+    if app.recorder_mode != RecorderMode::Import {
+        body = body.push(levels).push(live_controls.wrap());
+        if app.recorder_options {
+            body = body.push(live);
+        }
+    }
+    if let Some(source) = &app.screen_source {
+        body = body.push(
+            row![
+                label(&source.title),
+                button(label(app.t(Key::RecorderSwitchWindow)))
+                    .style(flat)
+                    .on_press_maybe((!app.audio_busy).then_some(Message::SelectScreen)),
+                button(label(app.t(if app.show_screen_preview {
+                    Key::MediaPlayerHideVideo
+                } else {
+                    Key::MediaPlayerShowVideo
+                })))
+                .style(flat)
+                .on_press(Message::ToggleScreenPreview)
+            ]
+            .spacing(8)
+            .align_y(Center)
+            .wrap(),
+        );
+        if app.show_screen_preview {
+            if let Some(frame) = &app.screen_preview {
+                body = body.push(
+                    iced::widget::image(frame.clone())
+                        .width(Fill)
+                        .height(Length::Fixed(180.0))
+                        .content_fit(iced::ContentFit::Contain),
+                );
+            }
+        }
+    }
+    container(body.padding(9))
         .width(Fill)
         .style(|theme| container::Style {
             border: border::color(theme::line(theme)).width(1).rounded(8),
@@ -777,6 +1371,11 @@ fn player(app: &App) -> Element<'_, Message> {
             (path.is_some() && !app.playback_busy && !app.audio_busy && app.audio_status.is_none())
                 .then_some(Message::TogglePlayback)
         ),
+        icon_button(
+            app.t(Key::MediaPlayerBack),
+            "left",
+            Some(Message::Seek(app.position.saturating_sub(10_000)))
+        ),
         label(timestamp(app.position)).font(Font::MONOSPACE),
         slider(
             0.0..=duration.max(1) as f64,
@@ -785,6 +1384,13 @@ fn player(app: &App) -> Element<'_, Message> {
         ),
         label(timestamp(duration)).font(Font::MONOSPACE),
         icon_button(
+            app.t(Key::MediaPlayerForward),
+            "right",
+            Some(Message::Seek(
+                app.position.saturating_add(10_000).min(duration)
+            ))
+        ),
+        icon_button(
             app.t(Key::MediaPlayerRevealRecording),
             "folder",
             Some(Message::OpenStorage(path))
@@ -792,7 +1398,65 @@ fn player(app: &App) -> Element<'_, Message> {
     ]
     .spacing(8)
     .align_y(Center);
-    let mut content = column![clips, controls].spacing(8);
+    let mut content = column![clips].spacing(8);
+    if media.is_some_and(|m| {
+        matches!(
+            m.mime,
+            MediaMime::VideoWebm | MediaMime::VideoMp4 | MediaMime::VideoQuicktime
+        )
+    }) {
+        content = content.push(
+            button(label(app.t(if app.show_video {
+                Key::MediaPlayerHideVideo
+            } else {
+                Key::MediaPlayerShowVideo
+            })))
+            .style(flat)
+            .on_press(Message::ToggleVideo),
+        );
+        if app.show_video {
+            if let Some(frame) = &app.video_frame {
+                content = content.push(
+                    iced::widget::image(frame.clone())
+                        .width(Fill)
+                        .height(Length::Fixed(240.0))
+                        .content_fit(iced::ContentFit::Contain),
+                );
+            }
+        }
+    }
+    if let Some(peaks) = &app.waveform {
+        let mut waveform = row![].width(Fill).align_y(Center).spacing(1);
+        let count = peaks.len().max(1) as u64;
+        for (index, peak) in peaks.iter().enumerate() {
+            let ms = duration.saturating_mul(index as u64) / count;
+            let played = ms <= app.position;
+            let bar = container(space::vertical())
+                .width(Fill)
+                .height(Length::Fixed(2.0 + 30.0 * peak))
+                .style(move |theme: &Theme| container::Style {
+                    background: Some(
+                        if played {
+                            theme.palette().primary
+                        } else {
+                            theme::muted(theme)
+                        }
+                        .into(),
+                    ),
+                    border: border::rounded(2),
+                    ..Default::default()
+                });
+            waveform = waveform.push(
+                button(container(bar).center_y(Length::Fixed(34.0)))
+                    .width(Fill)
+                    .padding(0)
+                    .style(flat)
+                    .on_press(Message::Seek(ms)),
+            );
+        }
+        content = content.push(waveform);
+    }
+    content = content.push(controls);
     let mut speeds = row![].spacing(5);
     for speed in [1.0_f32, 1.25, 1.5, 2.0] {
         speeds = speeds.push(
@@ -840,7 +1504,10 @@ fn inspector(app: &App) -> Element<'_, Message> {
             .push(
                 button(label(timestamp(segment.start_ms)).size(12))
                     .style(flat)
-                    .on_press(Message::Seek(segment.start_ms)),
+                    .on_press(Message::SeekRecording(
+                        segment.recording_id.clone(),
+                        segment.start_ms,
+                    )),
             )
             .push(label(segment.text.clone()));
         if let Some(translated) = &segment.translated_text {
@@ -873,7 +1540,10 @@ fn inspector(app: &App) -> Element<'_, Message> {
             row![
                 button(label(timestamp(b.timestamp_ms)))
                     .style(flat)
-                    .on_press(Message::Seek(b.timestamp_ms)),
+                    .on_press(Message::SeekRecording(
+                        b.recording_id.clone(),
+                        b.timestamp_ms
+                    )),
                 label(b.label.clone().unwrap_or_default()),
                 space::horizontal(),
                 icon_button(
@@ -964,6 +1634,7 @@ fn dialog_view<'a>(app: &'a App, dialog: &Dialog) -> Element<'a, Message> {
         Dialog::Drive => Key::DriveSyncChooseFolder,
         Dialog::Export => Key::ExportTitle,
         Dialog::CloseRecording => Key::RecorderCloseCapture,
+        Dialog::ScreenSource => Key::RecorderScreen,
     };
     let mut content = column![row![
         label(app.t(title)).size(20),
@@ -1016,6 +1687,29 @@ fn dialog_view<'a>(app: &'a App, dialog: &Dialog) -> Element<'a, Message> {
                 ]
                 .spacing(8),
             )
+        }
+        Dialog::ScreenSource => {
+            let mut sources = column![].spacing(6);
+            if app.screen_sources.is_empty() {
+                sources = sources.push(muted(app.t(Key::CommonLoading)));
+            }
+            for source in &app.screen_sources {
+                let kind = match source.kind {
+                    loopin_core::recording::screen::SourceKind::Display => {
+                        Key::RecorderSurfaceMonitor
+                    }
+                    loopin_core::recording::screen::SourceKind::Window => {
+                        Key::RecorderSurfaceWindow
+                    }
+                };
+                sources = sources.push(
+                    button(column![muted(app.t(kind)), label(&source.title)].spacing(4))
+                        .width(Fill)
+                        .style(flat)
+                        .on_press(Message::StartScreen(source.clone())),
+                );
+            }
+            content = content.push(scrollable(sources).height(Length::Fixed(320.0)));
         }
         Dialog::CloseRecording => {
             content = content.push(row![
@@ -1147,6 +1841,8 @@ fn settings(app: &App) -> Element<'_, Message> {
         return label(app.t(Key::CommonLoading)).into();
     };
     let mut content = column![
+        updater_panel(app),
+        rule::horizontal(1).style(line_style),
         label(app.t(Key::SettingsUiLanguage)),
         row![
             language_button(app, UiLanguage::Vi, Key::LanguageNamesVi),
@@ -1341,4 +2037,62 @@ fn settings(app: &App) -> Element<'_, Message> {
             ));
     }
     scrollable(content).height(580).into()
+}
+
+fn updater_panel(app: &App) -> Element<'_, Message> {
+    let status = match &app.updater_status {
+        UpdaterStatus::Idle => None,
+        UpdaterStatus::Checking => Some(app.t(Key::UpdaterChecking).to_owned()),
+        UpdaterStatus::UpToDate => Some(app.t(Key::UpdaterUpToDate).to_owned()),
+        UpdaterStatus::NoRelease => Some(app.t(Key::UpdaterNoNativeRelease).to_owned()),
+        UpdaterStatus::Available(update) => Some(
+            app.t(Key::UpdaterAvailable)
+                .replace("{version}", &update.version),
+        ),
+        UpdaterStatus::Downloading => Some(
+            app.t(Key::UpdaterDownloadingProgress)
+                .replace("{percent}", &app.update_percent.to_string()),
+        ),
+        UpdaterStatus::Installing => Some(app.t(Key::UpdaterInstalling).to_owned()),
+        UpdaterStatus::Failed(_) => Some(app.t(Key::UpdaterFailed).to_owned()),
+    };
+    let mut controls = row![
+        label(app.t(Key::UpdaterTitle)).size(16),
+        space::horizontal(),
+    ]
+    .align_y(Center)
+    .spacing(6);
+    if matches!(app.updater_status, UpdaterStatus::Available(_)) {
+        controls = controls.push(action(
+            app.t(Key::UpdaterInstall),
+            "export",
+            (!app.locked() && !app.cloud_busy && !app.live_busy).then_some(Message::InstallUpdate),
+        ));
+    }
+    controls = controls.push(action(
+        app.t(Key::UpdaterCheck),
+        "restore",
+        (!app.updater_status.busy()).then_some(Message::CheckUpdate),
+    ));
+    let mut panel = column![
+        controls,
+        muted(
+            app.t(Key::UpdaterCurrentVersion)
+                .replace("{version}", env!("CARGO_PKG_VERSION"))
+        ),
+    ]
+    .spacing(6);
+    if let Some(status) = status {
+        panel = panel.push(label(status));
+    }
+    if let UpdaterStatus::Failed(error) = &app.updater_status {
+        panel = panel.push(muted(i18n_error(app, error)));
+    }
+    if matches!(app.updater_status, UpdaterStatus::Downloading) {
+        panel = panel.push(progress_bar(0.0..=100.0, app.update_percent as f32).girth(5));
+    }
+    container(panel.padding(10))
+        .width(Fill)
+        .style(panel_style)
+        .into()
 }

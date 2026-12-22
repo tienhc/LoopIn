@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "LoopIn uses your microphone to record meeting audio and generate transcripts.";
+"NSAudioCaptureUsageDescription" = "LoopIn records system audio so both sides of your meeting are captured.";
+"NSScreenCaptureUsageDescription" = "LoopIn records the screen or window you select when you start recording.";

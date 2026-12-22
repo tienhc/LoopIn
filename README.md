@@ -1,8 +1,8 @@
 # LoopIn
 
-LoopIn is an offline-first Windows desktop meeting assistant. It records a window or screen with audio, captures WASAPI loopback and microphone audio, and imports existing audio. Meetings, recordings, Markdown notes, and timestamps are stored on the PC. Google Drive backup, Whisper transcription, and AI summaries run when requested. The interface supports Vietnamese, English, and Japanese.
+LoopIn is an offline-first Windows and macOS desktop meeting assistant. It records a window or screen with audio, captures system and microphone audio, and imports existing audio. Meetings, recordings, Markdown notes, and timestamps are stored locally. Google Drive backup, Whisper transcription, and AI summaries run when requested. The interface supports Vietnamese, English, and Japanese.
 
-## Windows prerequisites
+## Existing Tauri application prerequisites on Windows
 
 - Windows 10 or 11 x64 with Microsoft Edge WebView2 Evergreen Runtime.
 - Node.js LTS x64 and npm. The repository has been developed with Node.js 24.
@@ -17,7 +17,31 @@ The native Rust workspace is under `crates/loopin-core` and `crates/loopin-deskt
 
 For an isolated development preview on Windows, set `$env:LOOPIN_NATIVE_TEST_DATA = "$PWD\target\native-preview"` before running Cargo. The debug build skips Google session validation in that isolated mode.
 
-Current migration work includes shared storage and services, meeting library, Markdown editing, bookmarks, settings, Google and AI integration, media import, native audio recording and audio playback. Screen/video capture and full integrated video playback, browser-free live recognition, visual editor and release/update parity still require implementation and cross-platform acceptance. The existing installers remain the supported release path until the native app meets the PRD acceptance criteria.
+Current migration work includes shared storage and services, meeting library, Markdown editing with local image attachments and clipboard images, bookmarks, settings, Google and AI integration, media import, native audio recording and playback, native screen/window capture (Windows Graphics Capture and ScreenCaptureKit), streaming VP8/Opus WebM finalization, video playback, seeking and waveform, an always-on-top recording HUD with notes, and optional offline live speech recognition. Visual mode supports editing individual Markdown blocks, moving or removing blocks, toggling checklists and clicking timestamp links. Audio and video staging files are retained until the final recording has been published in SQLite. Rich block interactions such as direct table cell editing and the slash menu remain in progress. Capture, permissions, IME, recognition, playback, signed installer upgrades and rollback still require interactive acceptance on Windows and macOS. The existing installers remain the supported release path until the native app meets the PRD acceptance criteria.
+
+Screen recording and video/WebM playback use a local FFmpeg executable supporting VP8, Opus and the existing video/audio formats. For development, place FFmpeg on PATH or set `LOOPIN_FFMPEG` to its absolute executable path in a debug build. A packaged preview can place it in `media-tools/` alongside the executable (macOS bundles may use `Contents/Resources/media-tools/`). The executable is launched directly, without a shell, and media remains local. Standalone installers must include the appropriate platform build and associated license notices and source distribution arrangements. [FFmpeg downloads](https://ffmpeg.org/download.html) · [FFmpeg licensing](https://ffmpeg.org/legal.html)
+
+Free offline live recognition uses `whisper-cli` from whisper.cpp 1.8.3 or a compatible version, located in the same helper directory or on PATH. Debug builds also recognize `LOOPIN_WHISPER`. Select free offline recognition and download the 78 MB multilingual tiny model from the recorder. The downloaded model is verified by SHA-256 and stored under the existing application data directory. Vietnamese, English and Japanese recognition run locally. Cloud AI live recognition remains an explicit alternative. [Whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp/tree/v1.8.3/examples/cli) · [Multilingual model](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-tiny.bin)
+
+To exercise encoding and recovery without recording your screen or using an audio device, run the synthetic media tests with FFmpeg available.
+
+```powershell
+cargo test --workspace -- --ignored --skip chromium_screen_and_audio_fixtures --skip recognizes_a_local_audio_fixture --skip captures_fixture_window --skip verifies_signed_release_fixture
+```
+
+### Native installer candidates
+
+The native packaging script uses the standalone cargo-packager CLI and preserves the existing product name, application identifier, Windows executable name, MSI upgrade code and installer language choices. It produces Windows NSIS/MSI packages or macOS app/DMG bundles without requiring WebView2. For a local preview, prepare a `media-tools/` directory containing FFmpeg and whisper.cpp helpers alongside the release binary, then run:
+
+```powershell
+npm run package:native
+```
+
+Pass `-- --media-dir <path>` to use another verified helper directory, or `-- --skip-build` to package an existing native release executable. Packages are placed under `target/native-installers/<target-triple>/`. The reproducible helper builder `scripts/build-native-media.sh` builds pinned FFmpeg, libvpx, Opus and Whisper.cpp sources and includes their licenses and source references. It is designed for the macOS and MSYS2 UCRT64 build environments in the manual **Native Iced installer candidates** workflow.
+
+The workflow can build unsigned candidates or use the existing updater signing key and macOS signing credentials to produce signed artifacts and the two update manifests. It does not publish a GitHub release. Native clients read `latest-native.json` using the existing Minisign public key; legacy clients retain `latest.json`. Native updates stream to a local staging file, verify the signature, preserve the existing data directory and restart from the installed application. Publish native manifests only after both-platform release acceptance.
+
+The Windows migration preview has passed the native formatting, compilation, unit tests and synthetic video/audio and local speech fixtures. Headless UI checks exercised an isolated database, Markdown edits and checklist persistence, all three interface languages, light/dark themes, the minimum window size and the update check. Windows NSIS/MSI candidates were packaged with development media helpers, and the MSI metadata and embedded file list were checked. The interactive Windows capture fixture could not locate a visible test window in this environment. Physical capture and playback, OS permissions, real IME composition, Google sign-in and Drive synchronization, installer installation/upgrades/rollback, signed updater fixtures, source-built media helpers and macOS runtime acceptance remain to be verified. The complete existing Tauri/React verification suite also passes on Windows.
 
 ## Run the existing Tauri application locally
 

@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "LoopIn sử dụng micrô để ghi âm cuộc họp và chuyển giọng nói thành văn bản.";
+"NSAudioCaptureUsageDescription" = "LoopIn ghi âm thanh hệ thống để thu được nội dung từ cả hai phía của cuộc họp.";
+"NSScreenCaptureUsageDescription" = "LoopIn ghi màn hình hoặc cửa sổ bạn chọn khi bắt đầu ghi.";

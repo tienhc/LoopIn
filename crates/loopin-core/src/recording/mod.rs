@@ -1,4 +1,6 @@
 pub mod containers;
+#[cfg(all(feature = "native-screen", any(windows, target_os = "macos")))]
+pub mod screen;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod wasapi;
 use crate::{
@@ -120,6 +122,10 @@ impl Journal {
 
 pub fn disk<T>(result: io::Result<T>) -> Result<T> {
     result.map_err(|_| ErrorKey::DiskIo.into())
+}
+
+pub(crate) fn screen_name(session: &str) -> String {
+    format!("{session}.screen.part")
 }
 
 pub async fn worker<T: Send + 'static>(
@@ -368,6 +374,9 @@ pub fn seal(db: &Database, journal: &Journal) -> Result<SavedRecording> {
         saved_clip(db, root, journal.meeting.clone(), journal.session.clone())
     })?;
     let _ = remove_part(&root, &journal.part());
+    if journal.kind == RecordingMode::Screen {
+        let _ = remove_part(&root, &screen_name(&journal.session));
+    }
     Ok(result)
 }
 
@@ -386,6 +395,22 @@ pub fn recover(db: &Database, skip: &[String]) -> Result<Vec<RecoveryEntry>> {
         }
         let journal = db.run_blocking(|db, _| Journal::read(db, &session_id))?;
         let meeting_id = journal.meeting.clone();
+        // A native screen capture uses the WAV journal while video is being
+        // encoded. Preserve the pair if the legacy application is opened
+        // before the native app has finished recovery.
+        if journal.kind == RecordingMode::Wasapi {
+            if let Ok(path) = media::checked_path(db.recordings_dir(), &screen_name(&session_id)) {
+                if disk(fs::metadata(path))?.len() > 0 {
+                    entries.push(RecoveryEntry::Failed {
+                        session_id,
+                        meeting_id,
+                        error: ErrorKey::CaptureUnavailable.into(),
+                    });
+                    continue;
+                }
+                let _ = remove_part(db.recordings_dir(), &screen_name(&session_id));
+            }
+        }
         if journal.kind == RecordingMode::Import && !journal.publishing {
             discard(db, &journal)?;
             continue;

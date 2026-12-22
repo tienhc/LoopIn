@@ -35,7 +35,27 @@ unicode-width = { version = "=0.2.3", optional = true }
 
 [features]
 native-playback = ["dep:rodio"]
+native-screen = ["dep:windows-capture", "dep:screencapturekit", "dep:image", "native-playback"]
 native-pdf = ["dep:printpdf", "dep:unicode-width"]
+native-images = ["dep:image", "dep:arboard"]
+native-updater = ["dep:minisign-verify", "dep:semver", "dep:tar", "dep:flate2"]
+
+[dependencies.minisign-verify]
+version = "=0.3.2"
+optional = true
+
+[dependencies.semver]
+version = "=1.0.28"
+optional = true
+
+[dependencies.tar]
+version = "=0.4.47"
+optional = true
+default-features = false
+
+[dependencies.flate2]
+version = "=1.1.11"
+optional = true
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
@@ -47,6 +67,24 @@ keyring = { version = "=3.6.3", default-features = false, features = ["apple-nat
 cpal = "=0.18.2"
 rtrb = "=0.3.3"
 rubato = { version = "=0.16.2", default-features = false }
+
+[target.'cfg(windows)'.dependencies.windows-capture]
+version = "=2.0.1"
+optional = true
+
+[target.'cfg(target_os = "macos")'.dependencies.screencapturekit]
+version = "=12.0.2"
+optional = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies.image]
+version = "=0.25.10"
+optional = true
+default-features = false
+features = ["png", "jpeg", "gif", "webp"]
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies.arboard]
+version = "=3.7.0"
+optional = true
 
 [dev-dependencies]
 tempfile = "=3.27.0"
