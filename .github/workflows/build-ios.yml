@@ -14,13 +14,21 @@ on:
         options:
           - unsigned
           - testflight
+      runner:
+        description: macOS runner for the iOS build
+        required: true
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-15-intel
 
 permissions:
   contents: read
 
 jobs:
   build-ios:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     env:
       VITE_LOOPIN_PLATFORM: ios
@@ -33,6 +41,9 @@ jobs:
 
       - name: Prepare iOS toolchain
         run: |
+          if [ "$(sw_vers -productVersion | cut -d. -f1)" = "15" ]; then
+            sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          fi
           xcodebuild -version
           rustup show active-toolchain
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
